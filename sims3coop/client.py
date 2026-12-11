@@ -12,16 +12,18 @@ from .session import fingerprint
 LOG = logging.getLogger("sims3coop")
 
 
-async def connect(host, port, invitation, player, household, manifest):
+async def connect(host, port, invitation, player, household, manifest, *, protocol=1):
     reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port, limit=65536), 10)
     try:
         challenge = await read_json(reader)
         nonce = challenge.get("nonce")
         if challenge.get("type") != "challenge" or not isinstance(nonce, str) or len(nonce) != 64:
             raise ProtocolError("invalid server challenge")
+        if challenge.get("protocol") != protocol:
+            raise ProtocolError("server protocol version mismatch")
         key = bytes.fromhex(invitation["secret"])
         hello = {"session": invitation["session"], "player": player,
-                 "household": household, "fingerprint": fingerprint(manifest)}
+                 "household": household, "fingerprint": fingerprint(manifest), "protocol": protocol}
         await write_json(writer, {**hello, "proof": mac(key, {"nonce": nonce, "hello": hello})})
         derived = hmac.new(key, nonce.encode("ascii"), hashlib.sha256).digest()
         channel = Channel(reader, writer, derived)

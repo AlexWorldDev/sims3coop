@@ -1,0 +1,162 @@
+"""Validated host-owned world state and player intents for protocol v2.
+
+Only the host can publish facts. Clients submit intents; they never publish their
+own funds, object states, queue outcomes or clock into the shared world.
+"""
+import copy
+import math
+import re
+
+from .protocol import ProtocolError, canonical
+from .server import identifier
+
+MAX_WORLD_BYTES = 16 * 1024 * 1024
+REQUEST = re.compile(r"[a-zA-Z0-9_-]{1,80}\Z")
+
+
+def integer(value, low, high, label):
+    if type(value) is not int or not low <= value <= high:
+        raise ProtocolError("invalid " + label)
+    return value
+
+
+def text(value, limit, label):
+    if not isinstance(value, str) or not value or len(value) > limit or any(ord(c) < 32 for c in value):
+        raise ProtocolError("invalid " + label)
+    return value
+
+
+def vector(value):
+    if not isinstance(value, list) or len(value) != 3 or any(
+        type(v) not in (int, float) or not math.isfinite(v) or abs(v) > 1000000 for v in value
+    ):
+        raise ProtocolError("invalid position")
+    return list(value)
+
+
+def object_id(value):
+    # Network IDs are host-assigned, never process-local ObjectGuids on the guest.
+    return text(value, 96, "object ID")
+
+
+def validate_world(source):
+    if not isinstance(source, dict):
+        raise ProtocolError("world object expected")
+    try:
+        encoded = canonical(source)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ProtocolError("world is not finite JSON data") from exc
+    if len(encoded) > MAX_WORLD_BYTES:
+        raise ProtocolError("world too large")
+    epoch = text(source.get("epoch"), 80, "world epoch")
+    tick = integer(source.get("tick"), 0, 2**53 - 1, "world tick")
+    clock = source.get("clock")
+    if not isinstance(clock, dict):
+        raise ProtocolError("world clock required")
+    clock = {"ticks": integer(clock.get("ticks"), 0, 2**63 - 1, "clock ticks"),
+             "speed": integer(clock.get("speed"), 0, 3, "clock speed")}
+    houses, sims, objects = source.get("households"), source.get("sims"), source.get("objects")
+    if not isinstance(houses, list) or not 1 <= len(houses) <= 1024:
+        raise ProtocolError("invalid household catalog")
+    if not isinstance(sims, list) or len(sims) > 4096 or not isinstance(objects, list) or len(objects) > 32768:
+        raise ProtocolError("invalid entity catalog")
+    household_ids, sim_ids, object_ids = set(), set(), set()
+    for house in houses:
+        if not isinstance(house, dict):
+            raise ProtocolError("invalid household record")
+        identifier(house.get("id"))
+        if house["id"] in household_ids:
+            raise ProtocolError("duplicate household")
+        household_ids.add(house["id"])
+        integer(house.get("funds"), -100000000, 100000000, "funds")
+        if house.get("home_lot", "0") != "0":
+            identifier(house["home_lot"])
+    for sim in sims:
+        if not isinstance(sim, dict):
+            raise ProtocolError("invalid sim record")
+        identifier(sim.get("id"))
+        if sim["id"] in sim_ids or sim.get("household") not in household_ids:
+            raise ProtocolError("duplicate sim or unknown household")
+        sim_ids.add(sim["id"])
+        vector(sim.get("position"))
+        if sim.get("lot") != "0":
+            identifier(sim.get("lot"))
+        motives = sim.get("motives", {})
+        if not isinstance(motives, dict) or len(motives) > 32:
+            raise ProtocolError("invalid motives")
+        for key, value in motives.items():
+            text(key, 64, "motive")
+            if type(value) not in (int, float) or not math.isfinite(value) or abs(value) > 10000:
+                raise ProtocolError("invalid motive value")
+        queue = sim.get("queue", [])
+        if not isinstance(queue, list) or len(queue) > 64:
+            raise ProtocolError("invalid interaction queue")
+        for interaction in queue:
+            if not isinstance(interaction, dict):
+                raise ProtocolError("invalid interaction record")
+            text(interaction.get("id"), 96, "interaction ID")
+            text(interaction.get("definition"), 512, "interaction definition")
+            if interaction.get("stage") not in ("queued", "running", "completed", "failed", "cancelled"):
+                raise ProtocolError("invalid interaction stage")
+    for obj in objects:
+        if not isinstance(obj, dict):
+            raise ProtocolError("invalid object record")
+        oid = object_id(obj.get("id"))
+        if oid in object_ids or oid in sim_ids:
+            raise ProtocolError("duplicate object identity")
+        object_ids.add(oid)
+        text(obj.get("resource"), 256, "object resource")
+        identifier(obj.get("lot"))
+        vector(obj.get("position"))
+        state = obj.get("state", {})
+        if not isinstance(state, dict) or len(state) > 64:
+            raise ProtocolError("invalid object state")
+        for key, value in state.items():
+            text(key, 80, "object state key")
+            if type(value) not in (str, bool, int, float, type(None)):
+                raise ProtocolError("object state must be scalar")
+            if isinstance(value, str) and len(value) > 1024:
+                raise ProtocolError("object state too long")
+            if type(value) is float and not math.isfinite(value):
+                raise ProtocolError("invalid object state number")
+    # A detached copy prevents callers mutating already validated authoritative state.
+    return copy.deepcopy({"epoch": epoch, "tick": tick, "clock": clock,
+                          "households": houses, "sims": sims, "objects": objects})
+
+
+def validate_intent(action, household, world, capabilities):
+    if not isinstance(action, dict):
+        raise ProtocolError("intent object expected")
+    kind = action.get("kind")
+    if kind not in capabilities:
+        raise ProtocolError("host adapter does not support: " + str(kind))
+    sims = {s["id"]: s for s in world["sims"]}
+    objects = {o["id"]: o for o in world["objects"]}
+    if kind in ("go_here", "interact", "cancel", "menu"):
+        actor = action.get("actor")
+        if actor not in sims or sims[actor]["household"] != household:
+            raise ProtocolError("actor is not owned by this player")
+        result = {"kind": kind, "actor": actor}
+        if kind == "go_here":
+            result["position"] = vector(action.get("position"))
+        elif kind in ("interact", "menu"):
+            target = action.get("target")
+            if target not in objects and target not in sims:
+                raise ProtocolError("interaction target does not exist")
+            result["target"] = target
+            if kind == "interact":
+                result["definition"] = text(action.get("definition"), 512, "interaction definition")
+        elif kind == "cancel":
+            result["interaction"] = text(action.get("interaction"), 96, "interaction ID")
+        return result
+    if kind in ("move_object", "delete_object"):
+        target = action.get("target")
+        obj = objects.get(target)
+        home = next((h.get("home_lot") for h in world["households"] if h["id"] == household), None)
+        if not obj or obj["lot"] != home:
+            raise ProtocolError("object is not on the player's home lot")
+        result = {"kind": kind, "target": target}
+        if kind == "move_object":
+            result["position"] = vector(action.get("position"))
+        return result
+    raise ProtocolError("unsupported intent")
