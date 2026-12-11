@@ -1,0 +1,3 @@
+https://github.com/Critical-Reynolds/Sims3-MCP
+Commit: 7599b421e3f7988504c581f1a7c5aadddaf5f7a8
+Vendored tools/dbpf.py unchanged. MIT; see LICENSE.

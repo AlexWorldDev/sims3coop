@@ -1,0 +1,10 @@
+.research/
+__pycache__/
+*.pyc
+build/
+dist/
+release/
+local/
+refs/
+*.sims3/
+*.sims3.backup/
