@@ -1,0 +1,185 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using Sims3.Gameplay.Abstracts;
+using Sims3.Gameplay.Actors;
+using Sims3.Gameplay.Core;
+using Sims3.Gameplay.Interfaces;
+using Sims3.SimIFace;
+
+namespace Sims3Coop
+{
+    public static partial class Coop
+    {
+        private sealed class ContainmentCapture
+        {
+            public readonly List<GameObject> Entities = new List<GameObject>();
+            public readonly List<string> Rows = new List<string>();
+        }
+
+        private static ContainmentCapture CaptureContainment()
+        {
+            ContainmentCapture capture = new ContainmentCapture();
+            Queue<GameObject> pending = new Queue<GameObject>();
+            Dictionary<GameObject, bool> seen = new Dictionary<GameObject, bool>();
+            Dictionary<string, string> owners = new Dictionary<string, string>();
+            foreach (Sim sim in LotManager.Actors) if (sim != null) pending.Enqueue(sim);
+            foreach (GameObject obj in Sims3.Gameplay.Queries.GetObjects<GameObject>()) if (obj != null) pending.Enqueue(obj);
+            while (pending.Count > 0)
+            {
+                GameObject obj = pending.Dequeue();
+                if (obj == null || obj.HasBeenDestroyed || seen.ContainsKey(obj) || obj is Lot || obj is Terrain) continue;
+                seen.Add(obj, true); capture.Entities.Add(obj);
+                if (seen.Count > 32768) throw new InvalidOperationException("Containment catalog too large");
+                if (obj.Inventory != null)
+                {
+                    List<IGameObject> items = obj.Inventory.FindAll<IGameObject>(false);
+                    if (items == null || items.Count > 2048) throw new InvalidOperationException("Inventory unreadable or too large");
+                    StringBuilder row = new StringBuilder("I\t"); row.Append(NativeObjectId(obj)).Append('\t');
+                    bool first = true;
+                    foreach (IGameObject value in items)
+                    {
+                        GameObject item = value as GameObject;
+                        if (item == null || item.HasBeenDestroyed) throw new InvalidOperationException("Inventory item has no live object description");
+                        string id = NativeObjectId(item);
+                        if (owners.ContainsKey(id)) throw new InvalidOperationException("Item appears in two inventories");
+                        owners.Add(id, NativeObjectId(obj));
+                        if (!first) row.Append(','); first = false;
+                        row.Append(id); pending.Enqueue(item);
+                    }
+                    capture.Rows.Add(row.ToString());
+                }
+                if (!obj.InInventory)
+                {
+                    ObjectGuid parent = Slots.GetParentId(obj.ObjectId);
+                    if (parent.IsValid)
+                    {
+                        GameObject parentObj = parent.ObjectFromId<GameObject>();
+                        if (parentObj == null) throw new InvalidOperationException("Slot parent has no object description");
+                        bool bone = false;
+                        uint slot = (uint)Slots.GetParentSlot(obj.ObjectId, ref bone);
+                        capture.Rows.Add("A\t" + NativeObjectId(obj) + "\t" + NativeObjectId(parentObj) + "\t" + slot.ToString(Inv) + "\t" + (bone ? "1" : "0"));
+                        pending.Enqueue(parentObj);
+                    }
+                    Slot[] names = Slots.GetContainmentSlotNames(obj.ObjectId);
+                    if (names != null) foreach (Slot slot in names)
+                    {
+                        ObjectGuid child = Slots.GetContainedObject(obj.ObjectId, (uint)slot);
+                        if (!child.IsValid) continue;
+                        GameObject childObj = child.ObjectFromId<GameObject>();
+                        if (childObj == null) throw new InvalidOperationException("Contained prop has no object description");
+                        pending.Enqueue(childObj);
+                    }
+                }
+            }
+            foreach (GameObject obj in capture.Entities)
+                if (obj.InInventory && !owners.ContainsKey(NativeObjectId(obj))) throw new InvalidOperationException("Inventory flag without captured owner");
+            return capture;
+        }
+
+        private sealed class Placement
+        {
+            public string Child, Parent;
+            public bool Inventory, Bone;
+            public uint Slot;
+        }
+
+        private static Dictionary<string, Placement> ParsePlacements(string[] lines)
+        {
+            Dictionary<string, Placement> placements = new Dictionary<string, Placement>();
+            Dictionary<string, bool> inventoryOwners = new Dictionary<string, bool>();
+            Dictionary<string, bool> slots = new Dictionary<string, bool>();
+            foreach (string line in lines)
+            {
+                string[] f = line.Split('\t');
+                if (f[0] == "I")
+                {
+                    if (f.Length != 3 || inventoryOwners.ContainsKey(f[1])) throw new InvalidOperationException("Invalid inventory frame");
+                    inventoryOwners.Add(f[1], true);
+                    if (f[2].Length == 0) continue;
+                    foreach (string child in f[2].Split(','))
+                    {
+                        if (placements.ContainsKey(child) || child == f[1]) throw new InvalidOperationException("Duplicate inventory ownership");
+                        Placement p = new Placement(); p.Child = child; p.Parent = f[1]; p.Inventory = true; placements.Add(child, p);
+                    }
+                }
+                else if (f[0] == "A")
+                {
+                    if (f.Length != 5 || placements.ContainsKey(f[1]) || f[1] == f[2] || (f[4] != "0" && f[4] != "1")) throw new InvalidOperationException("Invalid slot attachment");
+                    if (f[4] == "1") throw new InvalidOperationException("Bone attachment requires a relative transform codec");
+                    Placement p = new Placement(); p.Child = f[1]; p.Parent = f[2]; p.Slot = uint.Parse(f[3], Inv); p.Bone = false;
+                    string key = p.Parent + ":" + f[3];
+                    if (slots.ContainsKey(key)) throw new InvalidOperationException("Two items occupy the same slot");
+                    slots.Add(key, true); placements.Add(p.Child, p);
+                }
+            }
+            foreach (Placement p in placements.Values)
+            {
+                Dictionary<string, bool> path = new Dictionary<string, bool>();
+                string id = p.Child;
+                while (placements.ContainsKey(id))
+                {
+                    if (path.ContainsKey(id)) throw new InvalidOperationException("Containment cycle");
+                    path.Add(id, true); id = placements[id].Parent;
+                }
+            }
+            return placements;
+        }
+
+        private static void ApplyPlacements(string[] lines)
+        {
+            Dictionary<string, Placement> desired = ParsePlacements(lines);
+            // First take objects out of old owners. Never use normal TryToAdd: the
+            // game may purge objects in an NPC inventory; temporary insertion avoids it.
+            List<string> managedIds = new List<string>(MirrorManaged.Keys);
+            foreach (Sim sim in LotManager.Actors)
+                if (sim != null && sim.SimDescription != null) managedIds.Add(NativeObjectId(sim));
+            foreach (string managed in managedIds)
+            {
+                GameObject item;
+                try { item = NativeTarget(managed); }
+                catch (InvalidOperationException) { continue; }
+                if (item == null || item.HasBeenDestroyed) continue;
+                Placement target; desired.TryGetValue(managed, out target);
+                Sims3.Gameplay.Inventory inventory = item.ItemComp == null ? null : item.ItemComp.InventoryParent;
+                GameObject owner = target != null && target.Inventory ? NativeTarget(target.Parent) : null;
+                if (inventory != null && (owner == null || !object.ReferenceEquals(inventory, owner.Inventory)))
+                    if (!inventory.TryToRemove(item, false)) throw new InvalidOperationException("Native inventory removal refused");
+                ObjectGuid parent = Slots.GetParentId(item.ObjectId);
+                if (parent.IsValid)
+                {
+                    bool bone = false; uint slot = (uint)Slots.GetParentSlot(item.ObjectId, ref bone);
+                    if (target == null || target.Inventory || parent.Value != NativeTarget(target.Parent).ObjectId.Value || slot != target.Slot || bone != target.Bone)
+                        Slots.DetachFromSlot(item.ObjectId);
+                }
+            }
+            List<Placement> pending = new List<Placement>(desired.Values);
+            Dictionary<string, bool> done = new Dictionary<string, bool>();
+            while (pending.Count > 0)
+            {
+                bool progress = false;
+                for (int i = pending.Count - 1; i >= 0; i--)
+                {
+                    Placement p = pending[i];
+                    if (desired.ContainsKey(p.Parent) && !done.ContainsKey(p.Parent)) continue;
+                    GameObject item = NativeTarget(p.Child), owner = NativeTarget(p.Parent);
+                    if (p.Inventory)
+                    {
+                        if (owner.Inventory == null) throw new InvalidOperationException("Inventory owner has no native inventory");
+                        if (item.ItemComp == null || !object.ReferenceEquals(item.ItemComp.InventoryParent, owner.Inventory))
+                            if (!owner.Inventory.TryToAddTemporary(item)) throw new InvalidOperationException("Native inventory insertion refused");
+                    }
+                    else
+                    {
+                        bool bone = false; ObjectGuid parent = Slots.GetParentId(item.ObjectId);
+                        uint slot = parent.IsValid ? (uint)Slots.GetParentSlot(item.ObjectId, ref bone) : 0;
+                        if (!parent.IsValid || parent.Value != owner.ObjectId.Value || slot != p.Slot || bone)
+                            if ((int)Slots.AttachToSlot(item.ObjectId, owner.ObjectId, p.Slot, true, false) != 0) throw new InvalidOperationException("Native slot attachment refused");
+                    }
+                    done[p.Child] = true; pending.RemoveAt(i); progress = true;
+                }
+                if (!progress) throw new InvalidOperationException("Unresolved containment dependency");
+            }
+        }
+    }
+}

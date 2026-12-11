@@ -38,8 +38,9 @@ namespace Sims3Coop
             ConfigureGate(false);
             GuestIntents.Clear(); sIntentSequence = 0; sGuestFault = null; sGuestHousehold = 0; sApplyDepth = 0;
             sSpeedVote = -1;
-            VisualTape.Clear(); ReplayDrivers.Clear(); sVisualSequence = sVisualApplied = 0; sVisualFault = null;
+            VisualTape.Clear(); ReplayDrivers.Clear(); ReplayAnimatedObjects.Clear(); sVisualSequence = sVisualApplied = 0; sVisualFault = null;
             MirrorManaged.Clear(); sMirrorBuffer = null; sMirrorEpoch = null; sMirrorRevision = 0;
+            sPresentationReady = false;
             sNativeReply = sNativeCapture = null;
             sNativeRole = "off";
             NativeResults.Clear(); NativeRequests.Clear(); NativeObjects.Clear(); NativeIds.Clear();
@@ -61,7 +62,9 @@ namespace Sims3Coop
                 sNativeReply = NativeResults[request];
                 return;
             }
-            bool mutation = fields[3] != "capture" && fields[3] != "page" && fields[3] != "info" && fields[3] != "poll_input" && fields[3] != "ack_input" && fields[3] != "poll_speed" && fields[3] != "ack_speed" && !fields[3].StartsWith("mirror_") && fields[3] != "bind";
+            // Only non-idempotent gameplay effects need lifetime outcome retention.
+            // Catalog/speed/role/heartbeat traffic must not exhaust the cache while idle.
+            bool mutation = Contains(new string[] { "go_here", "interact", "cancel", "move_object", "save" }, fields[3]);
             if (mutation && NativeResults.Count >= 8192) throw new InvalidOperationException("Native outcome cache full; checkpoint and restart required");
             string result;
             try { result = request + "\tok\t" + NativeOperation(fields[3], payload.Split('\t')); }
@@ -129,7 +132,7 @@ namespace Sims3Coop
 
         private static string NativeOperation(string op, string[] p)
         {
-            if (op == "info") return "backend-v3\tgo_here,interact,cancel,menu,move_object,save\tinput_gate=" + (GateAvailable() ? "installed" : "missing") + "\tobject_mirror=transforms-scalars-lifecycle\tanimation_mirror=" + (InstallBoundaries() ? "boundary-stream" : "missing") + "\tworld_gate=partial";
+            if (op == "info") return "backend-v4\tgo_here,interact,cancel,menu,move_object,save\tinput_gate=" + (GateAvailable() ? "installed" : "missing") + "\tobject_mirror=transforms-scalars-lifecycle\tcontainers=inventory-slot\tanimation_mirror=" + (InstallBoundaries() ? "boundary-stream" : "missing") + "\tworld_gate=partial";
             if (op == "role")
             {
                 if (p.Length != 1 || (p[0] != "host" && p[0] != "off" && p[0] != "guest")) throw new InvalidOperationException("Unsupported native role");
@@ -144,6 +147,7 @@ namespace Sims3Coop
             if (op == "ack_input") { AckGuestInput(long.Parse(p[0], Inv)); return "acked"; }
             if (op == "guest_pause") { sApplyDepth++; try { Sims3.Gameplay.Gameflow.SetGameSpeed(Sims3.SimIFace.Gameflow.GameSpeed.Pause, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates); } finally { sApplyDepth--; } return "paused"; }
             if (op == "catalog") { sNativeCapture = NativeCapture(); return sNativeCapture.Length.ToString(Inv); }
+            if (op == "catalog_bulk") return PublishBulk(NativeCapture());
             if (op == "page")
             {
                 int start = int.Parse(p[0], Inv);
@@ -229,6 +233,9 @@ namespace Sims3Coop
         private static string NativeCapture()
         {
             if (sVisualFault != null) throw new InvalidOperationException(sVisualFault);
+            List<GameObject> destroyed = new List<GameObject>();
+            foreach (GameObject obj in NativeIds.Keys) if (obj.HasBeenDestroyed) destroyed.Add(obj);
+            foreach (GameObject obj in destroyed) { NativeObjects.Remove(NativeIds[obj]); NativeIds.Remove(obj); }
             StringBuilder output = new StringBuilder();
             int speed = (int)Sims3.Gameplay.Gameflow.CurrentGameSpeed;
             if (Sims3.Gameplay.Gameflow.CurrentGameSpeed == Sims3.SimIFace.Gameflow.GameSpeed.Pause) speed = 0;
@@ -256,18 +263,20 @@ namespace Sims3Coop
                         output.Append("Q\t").Append(sim.SimDescription.SimDescriptionId.ToString(Inv)).Append('\t').Append(interaction.Id.ToString(Inv)).Append('\t')
                             .Append(B64(interaction.InteractionDefinition.GetType().FullName)).Append('\t').Append(interaction == sim.CurrentInteraction ? "running" : "queued").Append('\n');
             }
-            foreach (GameObject obj in Sims3.Gameplay.Queries.GetObjects<GameObject>())
+            ContainmentCapture containment = CaptureContainment();
+            foreach (GameObject obj in containment.Entities)
             {
-                if (obj == null || obj is Sim || obj is Terrain || obj is Lot || obj.HasBeenDestroyed || obj.LotCurrent == null) continue;
+                if (obj == null || obj is Sim || obj is Terrain || obj is Lot || obj.HasBeenDestroyed) continue;
                 Vector3 pos = obj.Position;
                 ResourceKey key = obj.GetResourceKey();
-                output.Append("O\t").Append(NativeObjectId(obj)).Append('\t').Append(B64(key.InstanceId.ToString(Inv) + "," + key.TypeId.ToString(Inv) + "," + key.GroupId.ToString(Inv))).Append('\t').Append(obj.LotCurrent.LotId.ToString(Inv)).Append('\t')
+                output.Append("O\t").Append(NativeObjectId(obj)).Append('\t').Append(B64(key.InstanceId.ToString(Inv) + "," + key.TypeId.ToString(Inv) + "," + key.GroupId.ToString(Inv))).Append('\t').Append(obj.LotCurrent == null ? "0" : obj.LotCurrent.LotId.ToString(Inv)).Append('\t')
                     .Append(F(pos.x)).Append('\t').Append(F(pos.y)).Append('\t').Append(F(pos.z)).Append('\t').Append(obj.Charred ? "1" : "0").Append('\t').Append(obj.InInventory ? "1" : "0")
                     .Append('\t').Append(F(obj.ForwardVector.x)).Append('\t').Append(F(obj.ForwardVector.y)).Append('\t').Append(F(obj.ForwardVector.z)).Append('\n');
                 CaptureObjectScalars(output, obj);
                 if (output.Length > 8 * 1024 * 1024) throw new InvalidOperationException("Native world snapshot too large");
             }
-            foreach (string line in VisualTape) output.Append("V\t").Append(line).Append('\n');
+            foreach (string line in containment.Rows) output.Append(line).Append('\n');
+            CapturePresentation(output);
             return output.ToString();
         }
 

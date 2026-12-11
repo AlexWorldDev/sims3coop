@@ -25,8 +25,8 @@ namespace Sims3Coop
             Type type = typeof(InteractionInstance).Assembly.GetType("Sims3Coop.Injected.AuthorityGate", false);
             if (type == null) return false;
             FieldInfo version = type.GetField("Version");
-            return version != null && Convert.ToInt32(version.GetValue(null)) == 2 &&
-                type.GetField("Queue") != null && type.GetField("Heartbeat") != null && type.GetField("Funds") != null && type.GetField("Speed") != null;
+            return version != null && Convert.ToInt32(version.GetValue(null)) == 3 &&
+                type.GetField("Queue") != null && type.GetField("Heartbeat") != null && type.GetField("Funds") != null && type.GetField("Speed") != null && type.GetField("Inventory") != null;
         }
 
         private static void ConfigureGate(bool guest)
@@ -39,15 +39,17 @@ namespace Sims3Coop
                     sGateType.GetField("Heartbeat").SetValue(null, null);
                     sGateType.GetField("Funds").SetValue(null, null);
                     sGateType.GetField("Speed").SetValue(null, null);
+                    sGateType.GetField("Inventory").SetValue(null, null);
                 }
                 sGateType = null;
                 return;
             }
-            if (!GateAvailable()) throw new InvalidOperationException("Queue/heartbeat/funds engine hooks are not installed");
+            if (!GateAvailable()) throw new InvalidOperationException("Queue/heartbeat/funds/speed/inventory engine hooks are not installed");
             sGateType = typeof(InteractionInstance).Assembly.GetType("Sims3Coop.Injected.AuthorityGate");
             sGateType.GetField("Queue").SetValue(null, new Predicate<object>(GuestQueueGate));
             sGateType.GetField("Heartbeat").SetValue(null, new Predicate<object>(GuestEffectsGate));
             sGateType.GetField("Funds").SetValue(null, new Predicate<object>(GuestEffectsGate));
+            sGateType.GetField("Inventory").SetValue(null, new Predicate<object>(GuestEffectsGate));
         }
 
         private static bool GuestEffectsGate(object ignored) { return sNativeRole != "guest" || sApplyDepth > 0; }

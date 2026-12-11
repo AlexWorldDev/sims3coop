@@ -14,14 +14,14 @@ ROOT = Path(__file__).resolve().parents[1]
 class Launcher:
     def __init__(self, root):
         self.root, self.jobs, self.messages = root, {}, queue.Queue()
-        root.title("Sims 3 Co-op — разработка 0.3")
+        root.title("Sims 3 Co-op — разработка 0.4")
         root.geometry("960x850")
         root.minsize(850, 760)
         root.protocol("WM_DELETE_WINDOW", self.close)
         box = ttk.Frame(root, padding=18)
         box.pack(fill="both", expand=True)
         ttk.Label(box, text="The Sims 3 · Вместе в одном городе", font=("Segoe UI", 18, "bold")).pack(anchor="w")
-        ttk.Label(box, text="Экспериментальная 0.3: перехват ввода гостя, зеркало объектов и команд анимации. В настоящей Sims 3 пока не испытано; есть ограничения.",
+        ttk.Label(box, text="Экспериментальная 0.4: ввод гостя, предметы, инвентари, слоты и восстановление анимаций. В настоящей Sims 3 пока не испытано; есть ограничения.",
                   wraplength=850).pack(anchor="w", pady=(6, 14))
         form = ttk.Frame(box)
         form.pack(fill="x")

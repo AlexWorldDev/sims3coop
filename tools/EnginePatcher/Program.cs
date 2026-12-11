@@ -27,7 +27,7 @@ internal static class Program
             if (module.Types.Any(t => t.FullName == HookName)) throw new InvalidOperationException("Assembly already contains this hook");
             var queue = Find(module, "Sims3.Gameplay.ActorSystems.InteractionQueue", "InsertInteraction",
                 "System.Boolean", "Sims3.Gameplay.Interactions.InteractionInstance", "System.Int32");
-            // All three mandatory gates must match before any output is written.
+            // Every mandatory signature must match before any output is written.
             var heartbeat = Find(module, "Sims3.Gameplay.Autonomy.Autonomy", "Update", "System.Void");
             var funds = Find(module, "Sims3.Gameplay.CAS.Household", "ModifyFamilyFunds", "System.Void", "System.Int32");
             var speedType = module.GetType("Sims3.Gameplay.Gameflow") ?? throw new InvalidOperationException("Missing Gameflow");
@@ -35,21 +35,27 @@ internal static class Program
                 m.Parameters.Select(p => p.ParameterType.FullName).SequenceEqual(new[] { "Sims3.SimIFace.Gameflow/GameSpeed", "Sims3.Gameplay.Gameflow/SetGameSpeedContext" })).ToList();
             if (speeds.Count != 1) throw new InvalidOperationException("Unsupported speed control signature");
             var speed = speeds[0];
+            var inventoryAdd = Find(module, "Sims3.Gameplay.Inventory", "TryToAdd", "System.Boolean", "Sims3.Gameplay.Interfaces.IGameObject");
+            var inventoryTemporary = Find(module, "Sims3.Gameplay.Inventory", "TryToAddTemporary", "System.Boolean", "Sims3.Gameplay.Interfaces.IGameObject");
+            var inventoryRemove = Find(module, "Sims3.Gameplay.Inventory", "TryToRemove", "System.Boolean", "Sims3.Gameplay.Interfaces.IGameObject", "System.Boolean");
             var hook = new TypeDefinition("Sims3Coop.Injected", "AuthorityGate",
                 TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, module.TypeSystem.Object);
             module.Types.Add(hook);
-            var version = new FieldDefinition("Version", FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault, module.TypeSystem.Int32) { Constant = 2 };
+            var version = new FieldDefinition("Version", FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault, module.TypeSystem.Int32) { Constant = 3 };
             hook.Fields.Add(version);
             Inject(module, hook, queue, "Queue", queue.Parameters[0]);
             Inject(module, hook, heartbeat, "Heartbeat", null);
             Inject(module, hook, funds, "Funds", null);
             Inject(module, hook, speed, "Speed", speed.Parameters[0]);
+            foreach (var method in new[] { inventoryAdd, inventoryTemporary, inventoryRemove })
+                Inject(module, hook, method, "Inventory", null);
+            var patched = new[] { queue, heartbeat, funds, speed, inventoryAdd, inventoryTemporary, inventoryRemove };
             Directory.CreateDirectory(Path.GetDirectoryName(output)!);
             module.Write(output);
             // Re-read and verify that the persisted prefixes point at our local helper.
             using (var verified = ModuleDefinition.ReadModule(output))
             {
-                foreach (var original in new[] { queue, heartbeat, funds, speed })
+                foreach (var original in patched)
                 {
                     var method = verified.GetType(original.DeclaringType.FullName).Methods.Single(m => m.FullName == original.FullName);
                     if (!method.Body.Instructions.Take(8).Any(i => i.Operand is MethodReference mr && mr.DeclaringType.FullName == HookName))
@@ -58,8 +64,8 @@ internal static class Program
             }
             if (Hash(input) != sourceHash) throw new InvalidOperationException("Original changed during patching");
             var report = new { format = 1, source_sha256 = sourceHash, output_sha256 = Hash(output),
-                assembly = module.Assembly.Name.Name, hooks = new[] { queue.FullName, heartbeat.FullName, funds.FullName, speed.FullName },
-                scope = "queue-heartbeat-funds; not complete world-service suppression" };
+                assembly = module.Assembly.Name.Name, hooks = patched.Select(m => m.FullName).ToArray(),
+                scope = "queue-heartbeat-funds-speed-inventory; not complete world-service suppression" };
             File.WriteAllText(output + ".patch.json", JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
             Console.WriteLine(JsonSerializer.Serialize(report));
             return 0;
@@ -120,25 +126,30 @@ internal static class Program
 
     private static void Inject(ModuleDefinition module, TypeDefinition hook, MethodDefinition target, string name, ParameterDefinition? argument)
     {
-        var predicate = new GenericInstanceType(new TypeReference("System", "Predicate`1", module, module.TypeSystem.CoreLibrary));
-        predicate.GenericArguments.Add(module.TypeSystem.Object);
-        var callback = new FieldDefinition(name, FieldAttributes.Public | FieldAttributes.Static, predicate);
-        hook.Fields.Add(callback);
-        var invoke = new MethodReference("Invoke", module.TypeSystem.Boolean, predicate) { HasThis = true };
-        // The !0 parameter must remain a generic type parameter of Predicate<T>.
-        var predicateDefinition = new TypeReference("System", "Predicate`1", module, module.TypeSystem.CoreLibrary);
-        var generic = new GenericParameter("T", predicateDefinition);
-        predicateDefinition.GenericParameters.Add(generic);
-        invoke.Parameters.Add(new ParameterDefinition(generic));
-        var gate = new MethodDefinition("Allow" + name, MethodAttributes.Public | MethodAttributes.Static, module.TypeSystem.Boolean);
-        gate.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
-        hook.Methods.Add(gate);
-        var il = gate.Body.GetILProcessor();
-        var call = il.Create(OpCodes.Ldarg_0);
-        il.Append(il.Create(OpCodes.Ldsfld, callback)); il.Append(il.Create(OpCodes.Dup));
-        il.Append(il.Create(OpCodes.Brtrue, call)); il.Append(il.Create(OpCodes.Pop));
-        il.Append(il.Create(OpCodes.Ldc_I4_1)); il.Append(il.Create(OpCodes.Ret));
-        il.Append(call); il.Append(il.Create(OpCodes.Callvirt, invoke)); il.Append(il.Create(OpCodes.Ret));
+        var existing = hook.Methods.SingleOrDefault(m => m.Name == "Allow" + name);
+        var gate = existing;
+        if (gate is null)
+        {
+            var predicate = new GenericInstanceType(new TypeReference("System", "Predicate`1", module, module.TypeSystem.CoreLibrary));
+            predicate.GenericArguments.Add(module.TypeSystem.Object);
+            var callback = new FieldDefinition(name, FieldAttributes.Public | FieldAttributes.Static, predicate);
+            hook.Fields.Add(callback);
+            var invoke = new MethodReference("Invoke", module.TypeSystem.Boolean, predicate) { HasThis = true };
+            // The !0 parameter must remain a generic type parameter of Predicate<T>.
+            var predicateDefinition = new TypeReference("System", "Predicate`1", module, module.TypeSystem.CoreLibrary);
+            var generic = new GenericParameter("T", predicateDefinition);
+            predicateDefinition.GenericParameters.Add(generic);
+            invoke.Parameters.Add(new ParameterDefinition(generic));
+            gate = new MethodDefinition("Allow" + name, MethodAttributes.Public | MethodAttributes.Static, module.TypeSystem.Boolean);
+            gate.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
+            hook.Methods.Add(gate);
+            var il = gate.Body.GetILProcessor();
+            var call = il.Create(OpCodes.Ldarg_0);
+            il.Append(il.Create(OpCodes.Ldsfld, callback)); il.Append(il.Create(OpCodes.Dup));
+            il.Append(il.Create(OpCodes.Brtrue, call)); il.Append(il.Create(OpCodes.Pop));
+            il.Append(il.Create(OpCodes.Ldc_I4_1)); il.Append(il.Create(OpCodes.Ret));
+            il.Append(call); il.Append(il.Create(OpCodes.Callvirt, invoke)); il.Append(il.Create(OpCodes.Ret));
+        }
         var body = target.Body.GetILProcessor();
         var first = target.Body.Instructions[0];
         body.InsertBefore(first, argument is null ? body.Create(OpCodes.Ldarg_0) : body.Create(OpCodes.Ldarg, argument));

@@ -19,6 +19,9 @@ namespace Sims3Coop
         [Tunable] protected static bool kInstantiator = false;
         static Bootstrap()
         {
+            Coop.PreparePresentation(null, EventArgs.Empty);
+            World.OnStartupAppEventHandler += new EventHandler(Coop.PreparePresentation);
+            World.OnWorldQuitEventHandler += new EventHandler(Coop.ForgetPresentation);
             World.OnWorldLoadFinishedEventHandler += new EventHandler(Coop.OnWorldLoaded);
         }
     }
@@ -46,6 +49,7 @@ namespace Sims3Coop
             PutInt(36, Mailbox.Length);
             sEpoch = DateTime.UtcNow.Ticks;
             ResetNative();
+            ResetBulk();
             Buffer.BlockCopy(BitConverter.GetBytes(sEpoch), 0, Mailbox, 48, 8);
             sTick = sOutSeq = sInSeq = sMissing = 0;
             sLastCommand = DateTime.MinValue;
@@ -70,6 +74,7 @@ namespace Sims3Coop
                 {
                     sTick++;
                     PutInt(40, sTick);
+                    BulkInt(ExportFrame, 56, sTick); BulkInt(ImportFrame, 56, sTick);
                     Household own = Household.ActiveHousehold;
                     if (own == null) { Release(); Publish("ERROR|Load an active household"); return; }
                     ApplyIncoming(own);

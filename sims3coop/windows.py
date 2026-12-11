@@ -1,6 +1,6 @@
 """Attach only to a selected TS3(W).exe, locate the mod's cooperative mailbox.
 
-Writes are restricted to its inbound slot. No DLL injection, executable patches,
+Writes are restricted to its inbound slot and verified inbound frame array. No DLL injection, executable patches,
 or game offsets. Windows x64 Python is required. GC relocation triggers a rescan.
 """
 import ctypes as C
@@ -10,6 +10,7 @@ import struct
 import time
 
 from .mailbox import MAGIC, TOTAL, INBOUND, SLOT
+from . import bulk
 
 
 class MEMORY_BASIC_INFORMATION(C.Structure):
@@ -38,6 +39,7 @@ class GameMemory:
         if not self.handle:
             raise C.WinError(C.get_last_error())
         self.base = None
+        self.bulk_bases = {}
         try:
             path, size = C.create_unicode_buffer(32768), W.DWORD(32768)
             if not self.api.QueryFullProcessImageNameW(self.handle, 0, path, C.byref(size)):
@@ -61,6 +63,8 @@ class GameMemory:
 
     def locate(self):
         candidates = []
+        frames = []
+        self.bulk_bases = {}
         address = 0x10000
         # The supported retail game is 32 bit. Include executable heap pages used by Mono.
         while address < 0x100000000:
@@ -86,6 +90,17 @@ class GameMemory:
                             except OSError:
                                 pass
                             hit = blob.find(MAGIC, hit + 1)
+                        for kind, marker in (("export", bulk.EXPORT_MAGIC), ("import", bulk.IMPORT_MAGIC)):
+                            hit = blob.find(marker)
+                            while hit >= 0:
+                                candidate = cursor + hit
+                                try:
+                                    header = self._read_at(candidate, bulk.HEADER)
+                                    if header[:32] == marker and struct.unpack_from("<II", header, 32) == (1, bulk.CAPACITY):
+                                        frames.append((kind, candidate, header))
+                                except OSError:
+                                    pass
+                                hit = blob.find(marker, hit + 1)
                     except OSError:
                         pass
                     # Preserve marker matches straddling a chunk boundary.
@@ -98,6 +113,15 @@ class GameMemory:
                 header = self._read_at(candidate, 64)
                 if header.startswith(MAGIC) and header[40:56] != heartbeat:
                     self.base = candidate
+                    epoch = struct.unpack_from("<q", header, 48)[0]
+                    for kind, address, old in frames:
+                        try:
+                            current = self._read_at(address, bulk.HEADER)
+                            marker = bulk.EXPORT_MAGIC if kind == "export" else bulk.IMPORT_MAGIC
+                            if bulk.header_matches(current, marker, epoch) and old[56:60] != current[56:60]:
+                                self.bulk_bases[kind] = address
+                        except OSError:
+                            pass
                     return
             except OSError:
                 pass
@@ -119,7 +143,44 @@ class GameMemory:
         self._guard()
         if offset < INBOUND or offset + len(data) > INBOUND + SLOT:
             raise ValueError("Writes are only allowed in the inbound mailbox")
+        self._write_at(self.base + offset, data)
+
+    def _write_at(self, address, data):
         done = C.c_size_t()
         buffer = C.create_string_buffer(data)
-        if not self.api.WriteProcessMemory(self.handle, self.base + offset, buffer, len(data), C.byref(done)) or done.value != len(data):
+        if not self.api.WriteProcessMemory(self.handle, address, buffer, len(data), C.byref(done)) or done.value != len(data):
             raise OSError("Could not write co-op mailbox")
+
+    @property
+    def supports_bulk(self):
+        return set(self.bulk_bases) == {"export", "import"}
+
+    def read_bulk(self, epoch, sequence):
+        return bulk.read_frame(_BulkRegion(self, "export", epoch), bulk.EXPORT_MAGIC, epoch, sequence)
+
+    def write_bulk(self, epoch, text):
+        return bulk.write_frame(_BulkRegion(self, "import", epoch), epoch, text)
+
+
+class _BulkRegion:
+    def __init__(self, owner, kind, epoch):
+        self.owner, self.kind, self.epoch = owner, kind, epoch
+
+    def guard(self):
+        self.owner._guard()
+        address = self.owner.bulk_bases.get(self.kind)
+        marker = bulk.EXPORT_MAGIC if self.kind == "export" else bulk.IMPORT_MAGIC
+        if address is None or not bulk.header_matches(self.owner._read_at(address, bulk.HEADER), marker, self.epoch):
+            raise OSError("Bulk frame array moved; reconnect to scan again")
+        return address
+
+    def read(self, offset, length):
+        if offset < 0 or length < 0 or offset + length > bulk.TOTAL:
+            raise ValueError("Out-of-bounds bulk read")
+        return self.owner._read_at(self.guard() + offset, length)
+
+    def write(self, offset, data):
+        if self.kind != "import" or not ((40 <= offset and offset + len(data) <= 48) or
+                                          (bulk.HEADER <= offset and offset + len(data) <= bulk.TOTAL)):
+            raise ValueError("Writes are only allowed in the inbound frame payload and sequence lock")
+        self.owner._write_at(self.guard() + offset, data)

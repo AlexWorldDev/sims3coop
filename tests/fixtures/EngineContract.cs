@@ -15,6 +15,7 @@ namespace Sims3.SimIFace
     public struct ObjectGuid
     {
         public ulong Value;
+        public bool IsValid { get { return Value != 0; } }
         public ObjectGuid(ulong value) { Value = value; }
         public T ObjectFromId<T>() where T : class { ulong id=Value; return Sims3.Gameplay.Queries.All.Find(o => o.ObjectId.Value == id) as T; }
     }
@@ -25,6 +26,23 @@ namespace Sims3.SimIFace
         public override string ToString() { return "SYNTHETIC_RESOURCE"; }
     }
     public struct DateAndTime { public long Ticks; public DateAndTime(long ticks) { Ticks=ticks; } }
+    public enum Slot : uint { Hand=7, Surface=11 }
+    public static class Slots
+    {
+        private class Placement { public ulong Parent; public uint Slot; }
+        private static Dictionary<ulong,Placement> values=new Dictionary<ulong,Placement>();
+        public static ObjectGuid GetParentId(ObjectGuid obj) { return new ObjectGuid(values.ContainsKey(obj.Value) ? values[obj.Value].Parent : 0); }
+        public static Slot GetParentSlot(ObjectGuid obj,ref bool bone) { bone=false; return (Slot)(values.ContainsKey(obj.Value) ? values[obj.Value].Slot : 0); }
+        public static Slot[] GetContainmentSlotNames(ObjectGuid parent)
+        { var slots=new List<Slot>(); foreach(var p in values.Values) if(p.Parent==parent.Value) slots.Add((Slot)p.Slot); return slots.ToArray(); }
+        public static ObjectGuid GetContainedObject(ObjectGuid parent,uint slot)
+        { foreach(var p in values) if(p.Value.Parent==parent.Value && p.Value.Slot==slot) return new ObjectGuid(p.Key); return new ObjectGuid(0); }
+        public static int AttachToSlot(ObjectGuid child,ObjectGuid parent,uint slot,bool occupy,bool force)
+        { foreach(var p in values) if(p.Key!=child.Value && p.Value.Parent==parent.Value && p.Value.Slot==slot) return 1;
+          var obj=child.ObjectFromId<Sims3.Gameplay.Abstracts.GameObject>(); if(obj==null || obj.InInventory) return 2;
+          values[child.Value]=new Placement { Parent=parent.Value, Slot=slot }; return 0; }
+        public static void DetachFromSlot(ObjectGuid obj) { values.Remove(obj.Value); }
+    }
     public static class Gameflow { public enum GameSpeed { Pause, Normal, Double, Triple } }
     public class LoadSaveFileInfo : IDisposable { public string ID; public void Dispose() { } }
     public static class LoadSaveManager
@@ -32,7 +50,7 @@ namespace Sims3.SimIFace
         public static LoadSaveFileInfo CreateLoadSaveFileInfo(string name) { return new LoadSaveFileInfo { ID = name }; }
         public static uint SaveGame(LoadSaveFileInfo info, bool travel) { return 0; }
     }
-    public static class World { public static event EventHandler OnWorldLoadFinishedEventHandler; }
+    public static class World { public static event EventHandler OnWorldLoadFinishedEventHandler; public static event EventHandler OnStartupAppEventHandler; public static event EventHandler OnWorldQuitEventHandler; }
     public static class StopWatch { public enum TickStyles { Seconds } }
     public static class Simulator
     {
@@ -103,6 +121,7 @@ namespace Sims3.Gameplay.Actors
     public class MotivesDouble { public float GetValue(Sims3.Gameplay.ActorSystems.CommodityKind kind) { return 20; } public void SetValue(Sims3.Gameplay.ActorSystems.CommodityKind kind, float value) { } }
     public class Sim : Sims3.Gameplay.Abstracts.GameObject
     {
+        public Sim() { Inventory=new Sims3.Gameplay.Inventory(this); }
         public Sims3.Gameplay.CAS.SimDescription SimDescription;
         public Sims3.Gameplay.CAS.Household Household;
         public Sims3.Gameplay.Interactions.InteractionInstance CurrentInteraction;
@@ -114,18 +133,23 @@ namespace Sims3.Gameplay.Actors
 
 namespace Sims3.Gameplay.Abstracts
 {
-    public class GameObject
+    public class GameObject : Sims3.Gameplay.Interfaces.IGameObject
     {
+        public GameObject() { ItemComp=new Sims3.Gameplay.ObjectComponents.ItemComponent(); }
         public Sims3.SimIFace.ObjectGuid ObjectId;
         public Sims3.SimIFace.Vector3 Position;
         public Sims3.SimIFace.Vector3 ForwardVector=new Sims3.SimIFace.Vector3(0,0,1);
         public Sims3.Gameplay.Core.Lot LotCurrent;
         public bool HasBeenDestroyed, Charred, InInventory;
+        public Sims3.Gameplay.Inventory Inventory;
+        public Sims3.Gameplay.ObjectComponents.ItemComponent ItemComp;
+        Sims3.SimIFace.ObjectGuid Sims3.Gameplay.Interfaces.IGameObject.ObjectId { get { return ObjectId; } }
+        Sims3.Gameplay.ObjectComponents.ItemComponent Sims3.Gameplay.Interfaces.IGameObject.ItemComp { get { return ItemComp; } }
         public bool IsOn { get; set; }
         public Sims3.SimIFace.ResourceKey Resource = new Sims3.SimIFace.ResourceKey(1,2,3);
         public void SetPosition(Sims3.SimIFace.Vector3 position) { Position = position; }
         public void SetForward(Sims3.SimIFace.Vector3 value) { ForwardVector = value; }
-        public void Destroy() { HasBeenDestroyed=true; Sims3.Gameplay.Queries.All.Remove(this); }
+        public void Destroy() { if(ItemComp.InventoryParent!=null) ItemComp.InventoryParent.TryToRemove(this,false); Sims3.SimIFace.Slots.DetachFromSlot(ObjectId); HasBeenDestroyed=true; Sims3.Gameplay.Queries.All.Remove(this); }
         public Sims3.SimIFace.ResourceKey GetResourceKey() { return Resource; }
         public List<Sims3.Gameplay.Interactions.InteractionObjectPair> GetAllInteractionsForActor(Sims3.Gameplay.Actors.Sim actor)
         { return new List<Sims3.Gameplay.Interactions.InteractionObjectPair>(); }
@@ -165,6 +189,21 @@ namespace Sims3.Gameplay.Interactions
 }
 namespace Sims3.Gameplay
 {
+    public class Inventory
+    {
+        public Sims3.Gameplay.Interfaces.IGameObject Owner;
+        private List<Sims3.Gameplay.Interfaces.IGameObject> items=new List<Sims3.Gameplay.Interfaces.IGameObject>();
+        public int TemporaryAdds;
+        public Inventory(Sims3.Gameplay.Interfaces.IGameObject owner) { Owner=owner; }
+        public List<T> FindAll<T>(bool hidden) where T : class
+        { var result=new List<T>(); foreach(var item in items) if(item is T) result.Add(item as T); return result; }
+        public bool TryToAdd(Sims3.Gameplay.Interfaces.IGameObject value) { return TryToAddTemporary(value); }
+        public bool TryToAddTemporary(Sims3.Gameplay.Interfaces.IGameObject value)
+        { var obj=value as Sims3.Gameplay.Abstracts.GameObject; if(obj==null || (obj.ItemComp.InventoryParent!=null && obj.ItemComp.InventoryParent!=this)) return false;
+          if(!items.Contains(value)) items.Add(value); obj.ItemComp.InventoryParent=this; obj.InInventory=true; TemporaryAdds++; return true; }
+        public bool TryToRemove(Sims3.Gameplay.Interfaces.IGameObject value,bool place)
+        { if(!items.Remove(value)) return false; var obj=(Sims3.Gameplay.Abstracts.GameObject)value; obj.ItemComp.InventoryParent=null; obj.InInventory=false; return true; }
+    }
     public static class Gameflow
     {
         public enum SetGameSpeedContext { GameStates }
@@ -182,6 +221,14 @@ namespace Sims3.Gameplay
         public static object CreateObjectOutOfWorld(Sims3.SimIFace.ResourceKey key)
         { var obj=new Sims3.Gameplay.Abstracts.GameObject { Resource=key, ObjectId=new Sims3.SimIFace.ObjectGuid((ulong)(10000+Queries.All.Count)) }; Queries.All.Add(obj); return obj; }
     }
+}
+namespace Sims3.Gameplay.Interfaces
+{
+    public interface IGameObject { Sims3.SimIFace.ObjectGuid ObjectId { get; } Sims3.Gameplay.ObjectComponents.ItemComponent ItemComp { get; } }
+}
+namespace Sims3.Gameplay.ObjectComponents
+{
+    public class ItemComponent { public Sims3.Gameplay.Inventory InventoryParent; }
 }
 namespace Sims3.UI
 {
@@ -216,6 +263,15 @@ internal static class SyntheticGame
             gate.GetField("Speed").SetValue(null,new Predicate<object>(o => false));
             Sims3.Gameplay.Gameflow.SetGameSpeed(Sims3.SimIFace.Gameflow.GameSpeed.Triple,Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates);
             if(Sims3.Gameplay.Gameflow.CurrentGameSpeed != Sims3.SimIFace.Gameflow.GameSpeed.Pause) throw new Exception("Speed gate failed");
+            var owner=new Sims3.Gameplay.Actors.Sim();
+            var item=new Sims3.Gameplay.Abstracts.GameObject();
+            if(!owner.Inventory.TryToAdd(item) || !owner.Inventory.TryToRemove(item,false)) throw new Exception("Default inventory gate changed stock behavior");
+            gate.GetField("Inventory").SetValue(null,new Predicate<object>(o => false));
+            if(owner.Inventory.TryToAdd(item) || owner.Inventory.TryToAddTemporary(item) || item.InInventory) throw new Exception("Inventory add gate failed");
+            gate.GetField("Inventory").SetValue(null,null);
+            owner.Inventory.TryToAddTemporary(item);
+            gate.GetField("Inventory").SetValue(null,new Predicate<object>(o => false));
+            if(owner.Inventory.TryToRemove(item,false) || !item.InInventory) throw new Exception("Inventory removal gate failed");
             Console.WriteLine("GATE:ok"); return;
         }
         bool second = args.Length > 0 && args[0] == "two";
@@ -230,11 +286,17 @@ internal static class SyntheticGame
         var lamp=new Sims3.Gameplay.Abstracts.GameObject { ObjectId=new Sims3.SimIFace.ObjectGuid(second ? 9002UL : 9001UL),
             LotCurrent=second ? own.LotHome : remote.LotHome, Position=new Sims3.SimIFace.Vector3(2501,0,500), IsOn=true };
         Sims3.Gameplay.Queries.All.Add(lamp);
+        Sims3Coop.Coop.PreparePresentation(null,EventArgs.Empty);
         var input=new Queue<string>();
         var reader=new Thread(() => { string line; while ((line=Console.ReadLine()) != null) lock(input) input.Enqueue(line); });
         reader.IsBackground=true; reader.Start();
         if (second) one.SetPosition(new Sims3.SimIFace.Vector3(2500, 0, 500));
         Sims3Coop.Coop.OnWorldLoaded(null, EventArgs.Empty);
+        // The fixture uses desktop CLR's moving collector; pin only its IPC test
+        // array so stress allocation tests exercise presentation, not GC relocation.
+        var mailboxPin=System.Runtime.InteropServices.GCHandle.Alloc(Sims3Coop.Coop.Mailbox,System.Runtime.InteropServices.GCHandleType.Pinned);
+        var exportPin=System.Runtime.InteropServices.GCHandle.Alloc(Sims3Coop.Coop.ExportFrame,System.Runtime.InteropServices.GCHandleType.Pinned);
+        var importPin=System.Runtime.InteropServices.GCHandle.Alloc(Sims3Coop.Coop.ImportFrame,System.Runtime.InteropServices.GCHandleType.Pinned);
         for (int tick = 0; tick < 240; tick++)
         {
             Thread.Sleep(250);
@@ -254,7 +316,52 @@ internal static class SyntheticGame
                     proxy.SetActor(driver,7,one.ObjectId); proxy.SetParam(driver,8,"test"); proxy.EnterState(driver,7,9);
                     Sims3.SimIFace.Animation.Current.PlayAnimation(one.ObjectId,0,new Sims3.SimIFace.ResourceKey(99,88,0),1,false);
                 }
+                if(command=="visual-burst")
+                {
+                    var proxy=Sims3.SimIFace.SacsProxy.Current;
+                    for(int i=0;i<3000;i++)
+                    {
+                        uint driver=proxy.AcquireDriver(false,one.ObjectId,new Sims3.SimIFace.ResourceKey(77,88,0),1);
+                        proxy.SetActor(driver,7,one.ObjectId); proxy.SetParam(driver,8,"test"); proxy.EnterState(driver,7,9); proxy.ReleaseDriver(driver);
+                        Sims3.SimIFace.Animation.Current.PlayAnimation(one.ObjectId,0,new Sims3.SimIFace.ResourceKey(99,88,0),1,false);
+                    }
+                    Console.WriteLine("BURST:done");
+                }
                 if(command=="lamp-off") lamp.IsOn=false;
+                if(command=="visual-object")
+                {
+                    var proxy=Sims3.SimIFace.SacsProxy.Current;
+                    uint driver=proxy.AcquireDriver(false,lamp.ObjectId,new Sims3.SimIFace.ResourceKey(77,88,0),1);
+                    proxy.SetActor(driver,7,lamp.ObjectId); proxy.SetParam(driver,8,"test"); proxy.EnterState(driver,7,9);
+                    Sims3.SimIFace.Animation.Current.PlayAnimation(lamp.ObjectId,0,new Sims3.SimIFace.ResourceKey(99,88,0),1,false);
+                }
+                if(command=="object-burst")
+                {
+                    for(int i=0;i<2000;i++) Sims3.Gameplay.Queries.All.Add(new Sims3.Gameplay.Abstracts.GameObject {
+                        ObjectId=new Sims3.SimIFace.ObjectGuid((ulong)(20000+i)), Resource=lamp.Resource,
+                        LotCurrent=lamp.LotCurrent, Position=new Sims3.SimIFace.Vector3(2600+i,0,500), IsOn=true });
+                    Console.WriteLine("OBJECTS:done");
+                }
+                if(command=="sim-slot") Sims3.SimIFace.Slots.AttachToSlot(one.ObjectId,lamp.ObjectId,9,true,false);
+                if(command=="sim-unslot") Sims3.SimIFace.Slots.DetachFromSlot(one.ObjectId);
+                if(command=="idle-burst")
+                {
+                    var type=typeof(Sims3Coop.Coop);
+                    var flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static;
+                    var handle=type.GetMethod("HandleNative",flags);
+                    string epoch=Convert.ToString(type.GetField("sEpoch",flags).GetValue(null),System.Globalization.CultureInfo.InvariantCulture);
+                    for(int i=0;i<10000;i++) handle.Invoke(null,new object[]{new string[]{"NATIVE",epoch,"idle-"+i,"speed","MA=="}});
+                    var cache=(System.Collections.IDictionary)type.GetField("NativeResults",flags).GetValue(null);
+                    Console.WriteLine("IDLE:done:"+cache.Count);
+                }
+                if(command=="lamp-in-own" || command=="lamp-in-remote" || command=="lamp-world" || command=="lamp-hand")
+                {
+                    if(lamp.ItemComp.InventoryParent!=null) lamp.ItemComp.InventoryParent.TryToRemove(lamp,false);
+                    Sims3.SimIFace.Slots.DetachFromSlot(lamp.ObjectId);
+                    if(command=="lamp-in-own") one.Inventory.TryToAddTemporary(lamp);
+                    if(command=="lamp-in-remote") two.Inventory.TryToAddTemporary(lamp);
+                    if(command=="lamp-hand") Sims3.SimIFace.Slots.AttachToSlot(lamp.ObjectId,one.ObjectId,7,true,false);
+                }
                 if(command=="speed-normal") Sims3.Gameplay.Gameflow.SetGameSpeed(Sims3.SimIFace.Gameflow.GameSpeed.Normal,Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates);
                 if(command=="lamp-delete") lamp.Destroy();
                 if(command=="lamp-new")
@@ -267,8 +374,12 @@ internal static class SyntheticGame
             Console.WriteLine("REPORT|" + two.Position.x.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" +
                 remote.FamilyFunds + "|" + two.Autonomy.Disabled);
             Console.WriteLine("DETAIL|"+one.InteractionQueue.InteractionList.Count+"|"+lamp.Position.x.ToString(System.Globalization.CultureInfo.InvariantCulture)+"|"+lamp.IsOn+"|"+Sims3.SimIFace.Animation.Calls+"|"+Sims3.SimIFace.SacsProxy.Calls);
+            var invOwner=lamp.ItemComp.InventoryParent==null ? null : lamp.ItemComp.InventoryParent.Owner as Sims3.Gameplay.Actors.Sim;
+            Console.WriteLine("CONTAIN|"+lamp.InInventory+"|"+(invOwner==null ? "0" : invOwner.SimDescription.SimDescriptionId.ToString())+"|"+Sims3.SimIFace.Slots.GetParentId(lamp.ObjectId).Value);
         }
         GC.KeepAlive(one);
+        mailboxPin.Free();
+        exportPin.Free(); importPin.Free();
     }
 
     private static Sims3.Gameplay.Actors.Sim MakeSim(ulong id, Sims3.Gameplay.CAS.Household household, ulong lot)

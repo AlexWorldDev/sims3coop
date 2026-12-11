@@ -1,6 +1,6 @@
 [project]
 name = "sims3coop"
-version = "0.3.0.dev0"
+version = "0.4.0.dev0"
 description = "Experimental two-household Sims 3 synchronization prototype"
 requires-python = ">=3.11"
 dependencies = []

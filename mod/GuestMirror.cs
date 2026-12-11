@@ -18,6 +18,7 @@ namespace Sims3Coop
         private static StringBuilder sMirrorBuffer;
         private static string sMirrorEpoch;
         private static long sMirrorRevision, sPendingRevision;
+        private static bool sPresentationReady;
 
         private static PropertyInfo ScalarProperty(GameObject obj, string name)
         {
@@ -40,6 +41,7 @@ namespace Sims3Coop
 
         private static string MirrorOperation(string op, string[] p)
         {
+            if (op == "mirror_status") return B64(sMirrorEpoch ?? "") + "\t" + sMirrorRevision.ToString(Inv);
             if (op == "bind")
             {
                 if (sNativeRole == "host") throw new InvalidOperationException("Cannot bind remote IDs on the host");
@@ -50,6 +52,13 @@ namespace Sims3Coop
                 return "bound";
             }
             if (sNativeRole != "guest") throw new InvalidOperationException("Guest role required for world application");
+            if (op == "mirror_bulk")
+            {
+                string text = ReadBulk(uint.Parse(p[2], Inv));
+                MirrorOperation("mirror_begin", new string[] { p[0], p[1] });
+                sMirrorBuffer = new StringBuilder(text);
+                return MirrorOperation("mirror_commit", new string[0]);
+            }
             if (op == "mirror_begin")
             {
                 if (sMirrorEpoch != null && sMirrorEpoch != p[0]) throw new InvalidOperationException("Host world changed; reload common checkpoint");
@@ -69,12 +78,21 @@ namespace Sims3Coop
             if (op != "mirror_commit" || sMirrorBuffer == null) throw new InvalidOperationException("Invalid mirror operation");
             if (sPendingRevision == sMirrorRevision) { sMirrorBuffer = null; return sMirrorRevision.ToString(Inv); }
             string[] lines = sMirrorBuffer.ToString().Split('\n');
+            Dictionary<string, Placement> placements = ParsePlacements(lines);
+            long visualFloor = -1, visualHead = -1;
             Dictionary<string, bool> objects = new Dictionary<string, bool>();
             // Validate identities, numbers and available bindings before touching live state.
             foreach (string line in lines)
             {
                 if (line.Length == 0) continue;
                 string[] f = line.Split('\t');
+                if (f[0] == "W")
+                {
+                    if (f.Length != 3 || visualFloor != -1) throw new InvalidOperationException("Invalid presentation window");
+                    visualFloor = long.Parse(f[1], Inv); visualHead = long.Parse(f[2], Inv);
+                    if (visualFloor < 0 || visualHead < visualFloor || (sPresentationReady && visualHead < sVisualApplied)) throw new InvalidOperationException("Presentation clock moved backwards");
+                    continue;
+                }
                 if (f[0] == "S") { NativeActor(f[1], f[2]); NativeVector(f, 4); }
                 else if (f[0] == "O")
                 {
@@ -82,10 +100,12 @@ namespace Sims3Coop
                     objects.Add(f[1], true); NativeVector(f, 4);
                     string[] key = Encoding.UTF8.GetString(Convert.FromBase64String(f[2])).Split(',');
                     ulong.Parse(key[0], Inv); uint.Parse(key[1], Inv); uint.Parse(key[2], Inv);
-                    if (f[8] != "0") throw new InvalidOperationException("Inventory ownership replay is not implemented");
+                    bool inInventory = placements.ContainsKey(f[1]) && placements[f[1]].Inventory;
+                    if ((f[8] == "1") != inInventory) throw new InvalidOperationException("Inventory ownership disagrees with frame");
                 }
-                else if (f[0] != "T" && f[0] != "H" && f[0] != "Q" && f[0] != "P" && f[0] != "V") throw new InvalidOperationException("Unsupported mirror record");
+                else if (f[0] != "T" && f[0] != "H" && f[0] != "Q" && f[0] != "P" && f[0] != "V" && f[0] != "B" && f[0] != "I" && f[0] != "A") throw new InvalidOperationException("Unsupported mirror record");
             }
+            if (visualFloor < 0) throw new InvalidOperationException("Missing presentation window");
             sApplyDepth++;
             try
             {
@@ -121,6 +141,7 @@ namespace Sims3Coop
                         if (obj.Charred != (f[7] == "1") && ScalarProperty(obj, "Charred") == null) throw new InvalidOperationException("Charred state has no supported setter");
                     }
                 }
+                ApplyPlacements(lines);
                 foreach (string line in lines)
                 {
                     if (line.Length == 0) continue;
@@ -131,8 +152,15 @@ namespace Sims3Coop
                         if (property == null) throw new InvalidOperationException("Object scalar codec mismatch");
                         property.SetValue(obj, DecodeVisual(Encoding.UTF8.GetString(Convert.FromBase64String(f[3])), property.PropertyType), null);
                     }
-                    else if (f[0] == "V") ApplyVisual(f);
                 }
+                if (!sPresentationReady || sVisualApplied < visualFloor)
+                {
+                    ResetReplayPresentation();
+                    foreach (string line in lines) if (line.StartsWith("B\t")) ApplyVisual(line.Split('\t'));
+                    sVisualApplied = visualHead; sPresentationReady = true;
+                }
+                else foreach (string line in lines) if (line.StartsWith("V\t")) ApplyVisual(line.Split('\t'));
+                if (sVisualApplied != visualHead) throw new InvalidOperationException("Incomplete presentation window");
                 List<string> removed = new List<string>();
                 foreach (string id in MirrorManaged.Keys) if (!objects.ContainsKey(id)) removed.Add(id);
                 foreach (string id in removed) { GameObject obj = NativeTarget(id); obj.Destroy(); NativeObjects.Remove(id); NativeIds.Remove(obj); MirrorManaged.Remove(id); }

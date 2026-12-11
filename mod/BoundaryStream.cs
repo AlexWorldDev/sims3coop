@@ -41,6 +41,7 @@ namespace Sims3Coop
 
         public static void BoundaryBefore(string domain, string method, object[] arguments)
         {
+            ObservePresentation(domain, method, arguments, null, false);
             if (sNativeRole != "host" || sApplyDepth != 0) return;
             string name = MethodName(method);
             if (!Contains(domain == "SacsProxy" ? SacsWrites : AnimationWrites, name)) return;
@@ -49,6 +50,7 @@ namespace Sims3Coop
 
         public static void BoundaryAfter(string domain, string method, object[] arguments, object result)
         {
+            ObservePresentation(domain, method, arguments, result, true);
             if (sNativeRole == "host" && sApplyDepth == 0 && domain == "SacsProxy" && MethodName(method) == "AcquireDriver")
                 RecordBoundary(domain, method, arguments, result);
         }
@@ -58,7 +60,7 @@ namespace Sims3Coop
             // Recording must never throw into a running game interaction.
             try
             {
-                if (VisualTape.Count >= 8192) { sVisualFault = "Presentation history capacity exceeded; resynchronization required"; return; }
+                if (VisualTape.Count >= 2048) VisualTape.RemoveRange(0, 1024);
                 StringBuilder line = new StringBuilder();
                 line.Append((++sVisualSequence).ToString(Inv)).Append('\t').Append(domain).Append('\t').Append(B64(method)).Append('\t').Append(B64(EncodeVisual(result)));
                 foreach (object value in arguments) line.Append('\t').Append(B64(EncodeVisual(value)));
@@ -143,7 +145,15 @@ namespace Sims3Coop
                 if ((uint)args[7] != 0) args[7] = ReplayDriver((uint)args[7]);
             }
             if (domain == "SacsProxy" && name == "AcquireDriver") args[0] = false;
+            uint released = domain == "SacsProxy" && name == "ReleaseDriver" ? uint.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(fields[5])).Substring(2), Inv) : 0;
             object result = selected.Invoke(receiver, args);
+            if (released != 0) ReplayDrivers.Remove(released);
+            if (domain == "AnimationProxy" && args.Length > 0 && args[0] is ObjectGuid)
+            {
+                ObjectGuid id = (ObjectGuid)args[0]; GameObject obj = id.ObjectFromId<GameObject>();
+                if (name == "StopAllAnimation") ReplayAnimatedObjects.Remove(id.Value);
+                else if (obj != null) ReplayAnimatedObjects[id.Value] = obj;
+            }
             if (domain == "SacsProxy" && name == "RequestState" && result != null && result.GetType().IsEnum && result.ToString() != "kSuccess")
                 throw new InvalidOperationException("Native state transition refused: " + result.ToString());
             if (domain == "SacsProxy" && name == "AcquireDriver")

@@ -95,3 +95,38 @@ class AuthoritativeNetworkTests(unittest.IsolatedAsyncioTestCase):
         await self.guest.wait_world(lambda v: self.guest.result_cursor >= last)
         replay = await self.guest.intent(action, request="old-0")
         self.assertEqual(replay["result"], {"fixture": 0})
+
+    async def test_inventory_slots_survive_tcp_reconnect_and_checkpoint_restore(self):
+        action = {"kind": "go_here", "actor": "2001", "position": [4200, 0, 500]}
+        outcome = await self.guest.intent(action, request="before-reconnect")
+        self.assertEqual(outcome["status"], "completed")
+        self.engine.world["objects"][0]["state"]["inventory"] = True
+        self.engine.world["containers"] = [{"owner": "2001", "items": ["obj:coffee"]}]
+        self.engine.world["attachments"] = [{"child": "obj:chair", "parent": "1001", "slot": 7, "bone": False}]
+        await self.guest.wait_world(lambda v: bool(v["world"]["containers"]))
+        self.mirror_task.cancel()
+        await asyncio.gather(self.mirror_task, return_exceptions=True)
+        await self.guest.close()
+        for _ in range(50):
+            if "two" not in self.server.authority.peers:
+                break
+            await asyncio.sleep(0.05)
+        self.assertNotIn("two", self.server.authority.peers)
+        await self.host.wait_world(lambda v: v["speed"] == 0)
+        self.guest = await AuthoritativeClient.open("127.0.0.1", self.port, self.guest_invite, "202")
+        self.mirror = ReferenceMirror()
+        self.mirror_task = asyncio.create_task(run_mirror(self.guest, self.mirror))
+        await self.guest.wait_world(lambda v: v["status"] == "ready")
+        replay = await self.guest.intent(action, request="before-reconnect")
+        self.assertEqual(replay["serial"], outcome["serial"])
+        self.assertEqual(self.engine.executions, 1)
+        checkpoint = await self.guest.checkpoint("inventory-reconnect", timeout=10)
+        path = self.root / "inventory-reconnect.zip"
+        digest = await self.guest.download("inventory-reconnect", path)
+        self.assertEqual(digest, checkpoint["sha256"])
+        restored = self.root / "inventory-restored.sims3"
+        restore_archive(path, restored, digest)
+        world = json.loads((restored / "SYNTHETIC_NOT_A_SIMS_SAVE.nhd").read_text())
+        self.assertEqual(world["containers"], self.engine.world["containers"])
+        self.assertEqual(world["attachments"], self.engine.world["attachments"])
+        self.assertEqual(world["clock"]["speed"], 0)

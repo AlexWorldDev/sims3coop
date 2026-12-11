@@ -8,6 +8,8 @@ import math
 
 from .native import MOTIVES, NativeHost, un64
 from .protocol import ProtocolError
+from .containment import containment_graph
+from .world import validate_world
 
 
 def b64(value):
@@ -29,6 +31,37 @@ def baseline_bindings(host_objects, local_objects, tolerance=0.01):
     return result
 
 
+def baseline_world_bindings(host, local, tolerance=0.01):
+    hp, order = containment_graph(host["sims"], host["objects"], host.get("containers", []), host.get("attachments", []))
+    lp, _ = containment_graph(local["sims"], local["objects"], local.get("containers", []), local.get("attachments", []))
+    # Bind world objects first, then descend through already bound owners.
+    depth_order = [o["id"] for o in host["objects"] if o["id"] not in hp] + order
+    host_objects = {o["id"]: o for o in host["objects"]}
+    mapping = {s["id"]: s["id"] for s in host["sims"]}
+    used = set()
+    for hid in depth_order:
+        if hid not in host_objects:
+            continue
+        obj = host_objects[hid]
+        placement = hp.get(hid)
+        expected = None
+        if placement:
+            expected = dict(placement)
+            key = "owner" if placement["kind"] == "inventory" else "parent"
+            if placement[key] not in mapping:
+                raise ProtocolError("baseline parent not bound")
+            expected[key] = mapping[placement[key]]
+        candidates = [o for o in local["objects"] if o["id"] not in used and o["resource"] == obj["resource"] and
+                      ((placement and lp.get(o["id"]) == expected) or
+                       (not placement and o["id"] not in lp and o["lot"] == obj["lot"] and math.dist(o["position"], obj["position"]) <= tolerance))]
+        if len(candidates) != 1:
+            raise ProtocolError("baseline item absent or ambiguous within its owner: " + hid)
+        mapping[hid] = candidates[0]["id"]; used.add(candidates[0]["id"])
+    if len(used) != len(local["objects"]):
+        raise ProtocolError("baseline has unbound local objects")
+    return {oid: mapping[oid] for oid in host_objects}
+
+
 def encode_frame(world):
     rows = [["T", world["epoch"], world["tick"], world["clock"]["ticks"], world["clock"]["speed"]]]
     rows += [["H", h["id"], h["funds"], h.get("home_lot", "0")] for h in world["households"]]
@@ -42,8 +75,19 @@ def encode_frame(world):
                 value = state[key]
                 token = "b:" + str(int(value)) if type(value) is bool else "d:" + str(value)
                 rows.append(["P", obj["id"], key, b64(token)])
-    for event in world.get("presentation", []):
-        rows.append(["V", event["sequence"], event["domain"], b64(event["method"]), b64(event["result"]), *map(b64, event["arguments"])])
+    floor = world.get("presentation_base", 0)
+    rows.append(["W", floor, world.get("presentation_head", floor + len(world.get("presentation", [])))])
+    for kind, events in (("V", world.get("presentation", [])), ("B", world.get("presentation_baseline", world.get("presentation", [])))):
+        for event in events:
+            rows.append([kind, event["sequence"], event["domain"], b64(event["method"]), b64(event["result"]), *map(b64, event["arguments"])])
+    for container in world.get("containers", []):
+        rows.append(["I", container["owner"], ",".join(container["items"])])
+    _, order = containment_graph(world["sims"], world["objects"], world.get("containers", []), world.get("attachments", []))
+    attachments = {a["child"]: a for a in world.get("attachments", [])}
+    for child in order:
+        if child in attachments:
+            attachment = attachments[child]
+            rows.append(["A", child, attachment["parent"], attachment["slot"], int(attachment["bone"])])
     return "\n".join("\t".join(map(str, row)) for row in rows) + "\n"
 
 
@@ -53,36 +97,52 @@ class NativeGuest:
         self.rpc = self.backend.rpc
         self.epoch = None
         self.revision = 0
+        self.native_revision = 0
 
     async def initialize(self, world):
         if "presentation" not in world:
             raise ProtocolError("server omitted the required presentation history")
         info = await self.rpc.call("info")
-        if "input_gate=installed" not in info or "animation_mirror=boundary-stream" not in info:
+        if "input_gate=installed" not in info or "animation_mirror=boundary-stream" not in info or "containers=inventory-slot" not in info:
             raise ProtocolError("guest requires the patched engine and generated presentation adapters")
-        local = await self.backend.capture()
-        bindings = baseline_bindings(world["objects"], local["objects"])
-        # Rename collisions are resolved in two phases; host/local IDs may overlap.
-        for index, (host_id, local_id) in enumerate(bindings.items()):
-            await self.rpc.call("bind", ["o:pending-" + str(index), local_id])
-        for index, host_id in enumerate(bindings):
-            await self.rpc.call("bind", [host_id, "o:pending-" + str(index)])
+        status = (await self.rpc.call("mirror_status")).split("\t")
+        previous_epoch = un64(status[0])
+        if previous_epoch and previous_epoch != world["epoch"]:
+            raise ProtocolError("guest contains a different host world; reload its checkpoint")
+        self.native_revision = int(status[1])
+        if not previous_epoch:
+            local = await self.backend.capture()
+            bindings = baseline_world_bindings(world, local)
+            # Rename collisions are resolved in two phases; host/local IDs may overlap.
+            for index, (host_id, local_id) in enumerate(bindings.items()):
+                await self.rpc.call("bind", ["o:pending-" + str(index), local_id])
+            for index, host_id in enumerate(bindings):
+                await self.rpc.call("bind", [host_id, "o:pending-" + str(index)])
         await self.rpc.call("role", ["guest"])
         self.epoch = world["epoch"]
         return info
 
     async def apply(self, world, revision):
+        world = validate_world(world)
         if self.epoch is None:
             await self.initialize(world)
         if world["epoch"] != self.epoch:
             raise ProtocolError("host world changed; reload its checkpoint before reconnecting")
         frame = encode_frame(world)
-        await self.rpc.call("mirror_begin", [world["epoch"], revision])
-        for offset in range(0, len(frame), 4000):
-            await self.rpc.call("mirror_part", [offset, b64(frame[offset:offset + 4000])])
-        applied = int(await self.rpc.call("mirror_commit"))
-        if applied != revision:
+        # A restarted server may restart its network revision counter. Native
+        # transaction IDs remain monotonic within the loaded guest world.
+        transaction = max(revision, self.native_revision + 1)
+        if getattr(self.rpc.memory, "supports_bulk", False):
+            sequence = self.rpc.memory.write_bulk(self.rpc.epoch, frame)
+            applied = int(await self.rpc.call("mirror_bulk", [world["epoch"], transaction, sequence]))
+        else:
+            await self.rpc.call("mirror_begin", [world["epoch"], transaction])
+            for offset in range(0, len(frame), 4000):
+                await self.rpc.call("mirror_part", [offset, b64(frame[offset:offset + 4000])])
+            applied = int(await self.rpc.call("mirror_commit"))
+        if applied != transaction:
             raise ProtocolError("native mirror did not commit requested revision")
+        self.native_revision = transaction
         self.revision = revision
 
     async def inputs(self):

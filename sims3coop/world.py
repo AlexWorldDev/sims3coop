@@ -9,6 +9,7 @@ import re
 
 from .protocol import ProtocolError, canonical
 from .server import identifier
+from .containment import containment_graph
 
 MAX_WORLD_BYTES = 16 * 1024 * 1024
 REQUEST = re.compile(r"[a-zA-Z0-9_-]{1,80}\Z")
@@ -108,7 +109,8 @@ def validate_world(source):
             raise ProtocolError("duplicate object identity")
         object_ids.add(oid)
         text(obj.get("resource"), 256, "object resource")
-        identifier(obj.get("lot"))
+        if obj.get("lot") != "0":
+            identifier(obj.get("lot"))
         vector(obj.get("position"))
         if "forward" in obj:
             vector(obj["forward"])
@@ -127,8 +129,27 @@ def validate_world(source):
     presentation = source.get("presentation", [])
     if not isinstance(presentation, list) or len(presentation) > 8192:
         raise ProtocolError("invalid presentation history")
-    last = 0
-    for event in presentation:
+    floor = integer(source.get("presentation_base", 0), 0, 2**53 - 1, "presentation floor")
+    head = integer(source.get("presentation_head", floor + len(presentation)), floor, 2**53 - 1, "presentation head")
+    if head != floor + len(presentation):
+        raise ProtocolError("presentation range disagrees with event count")
+    baseline = source.get("presentation_baseline", presentation if floor == 0 else None)
+    if not isinstance(baseline, list) or len(baseline) > 8192:
+        raise ProtocolError("presentation baseline missing or too large")
+    for history, start in ((presentation, floor), (baseline, 0)):
+        _validate_presentation(history, start)
+    containers, attachments = source.get("containers", []), source.get("attachments", [])
+    containment_graph(sims, objects, containers, attachments)
+    return copy.deepcopy({"epoch": epoch, "tick": tick, "clock": clock,
+                          "households": houses, "sims": sims, "objects": objects,
+                          "presentation": presentation, "presentation_baseline": baseline,
+                          "presentation_base": floor, "presentation_head": head,
+                          "containers": containers, "attachments": attachments})
+
+
+def _validate_presentation(history, start):
+    last = start
+    for event in history:
         if not isinstance(event, dict) or event.get("domain") not in ("SacsProxy", "AnimationProxy"):
             raise ProtocolError("invalid presentation domain")
         sequence = integer(event.get("sequence"), 1, 2**53 - 1, "presentation sequence")
@@ -142,9 +163,6 @@ def validate_world(source):
             raise ProtocolError("invalid presentation arguments")
         for token in arguments:
             text(token, 4096, "presentation argument")
-    return copy.deepcopy({"epoch": epoch, "tick": tick, "clock": clock,
-                          "households": houses, "sims": sims, "objects": objects,
-                          "presentation": presentation})
 
 
 def validate_intent(action, household, world, capabilities):

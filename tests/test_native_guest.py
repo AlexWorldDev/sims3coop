@@ -62,6 +62,7 @@ class NativeGuestTests(unittest.TestCase):
             logs.get(timeout=10)
             memory = GameMemory(process.pid)
             memory.locate(); self.memories.append(memory)
+            self.assertTrue(memory.supports_bulk, "native fixture must exercise the complete frame IPC path")
 
     def cleanup(self):
         for memory in self.memories:
@@ -84,6 +85,43 @@ class NativeGuestTests(unittest.TestCase):
             if line.startswith("DETAIL|"):
                 value = line.split("|")
         return value
+
+    def containment(self, index):
+        value = None
+        while not self.logs[index].empty():
+            line = self.logs[index].get_nowait()
+            if line.startswith("CONTAIN|"): value = line.split("|")
+        return value
+
+    def test_inventory_transfer_to_other_family_hand_and_world_preserves_identity(self):
+        async def scenario():
+            host = NativeHost(self.memories[0], self.root / "saves")
+            await host.initialize()
+            guest = NativeGuest(self.memories[1])
+            await guest.apply(await host.capture(), 1)
+            for revision, command, expected_owner in ((2, "lamp-in-own", "1001"), (3, "lamp-in-remote", "2001")):
+                self.command(0, command)
+                await asyncio.sleep(0.35)
+                world = await host.capture()
+                self.assertTrue(world["objects"][0]["state"]["inventory"])
+                owner = next(c["owner"] for c in world["containers"] if "o:9001" in c["items"])
+                self.assertEqual(owner, expected_owner)
+                await guest.apply(world, revision)
+                await asyncio.sleep(0.35)
+                self.assertEqual(self.containment(1)[1:3], ["True", expected_owner])
+            self.command(0, "lamp-hand")
+            await asyncio.sleep(0.35)
+            world = await host.capture()
+            self.assertEqual(world["attachments"][0], {"child": "o:9001", "parent": "1001", "slot": 7, "bone": False})
+            await guest.apply(world, 4)
+            await asyncio.sleep(0.35)
+            self.assertEqual(self.containment(1)[1:], ["False", "0", "1501"])
+            self.command(0, "lamp-world")
+            await asyncio.sleep(0.35)
+            await guest.apply(await host.capture(), 5)
+            await asyncio.sleep(0.35)
+            self.assertEqual(self.containment(1)[1:], ["False", "0", "0"])
+        asyncio.run(scenario())
 
     def test_intercept_object_state_spawn_delete_and_animation_replay(self):
         async def scenario():
@@ -129,6 +167,191 @@ class NativeGuestTests(unittest.TestCase):
             world = await host.capture()
             self.assertEqual(world["objects"][0]["id"], "o:9999")
             await guest.apply(world, 5)
+        asyncio.run(scenario())
+
+    def test_guest_inventory_gates_and_reconnect_reuse_existing_object_aliases(self):
+        async def scenario():
+            host = NativeHost(self.memories[0], self.root / "saves")
+            await host.initialize()
+            guest = NativeGuest(self.memories[1])
+            await guest.apply(await host.capture(), 100)
+            self.command(1, "lamp-in-own")
+            await asyncio.sleep(0.35)
+            self.assertFalse((await guest.backend.capture())["objects"][0]["state"]["inventory"])
+            self.command(0, "lamp-in-remote")
+            await asyncio.sleep(0.35)
+            await guest.apply(await host.capture(), 101)
+            self.command(1, "lamp-world")
+            self.command(1, "click-route")
+            await asyncio.sleep(0.35)
+            self.assertTrue((await guest.backend.capture())["objects"][0]["state"]["inventory"])
+            # The host changes containment and position while the companion is
+            # absent. Rebinding against the new coordinates would now be wrong.
+            self.command(0, "lamp-world")
+            await asyncio.sleep(0.35)
+            world = await host.capture()
+            result = await host.execute({"serial": 201, "epoch": world["epoch"], "household": "202",
+                "action": {"kind": "move_object", "target": "o:9001", "position": [2700, 0, 500]}})
+            self.assertEqual(result["status"], "completed")
+            resumed = NativeGuest(self.memories[1])
+            await resumed.apply(await host.capture(), 1)
+            self.assertEqual(resumed.revision, 1)
+            self.assertGreater(resumed.native_revision, 101)
+            local = await resumed.backend.capture()
+            self.assertEqual(local["objects"][0]["id"], "o:9001")
+            self.assertEqual(local["objects"][0]["position"], [2700, 0, 500])
+            self.assertFalse(local["objects"][0]["state"]["inventory"])
+            pending = await resumed.inputs()
+            self.assertEqual(len(pending), 1)
+            self.assertEqual(pending[0][1]["actor"], "2001")
+            await resumed.ack_input(pending[0][0])
+            self.assertEqual(await resumed.inputs(), [])
+        asyncio.run(scenario())
+
+    def test_sim_slot_parent_is_applied_and_removed(self):
+        async def scenario():
+            host = NativeHost(self.memories[0], self.root / "saves")
+            await host.initialize()
+            guest = NativeGuest(self.memories[1])
+            await guest.apply(await host.capture(), 1)
+            self.command(0, "sim-slot")
+            await asyncio.sleep(0.35)
+            world = await host.capture()
+            self.assertEqual(world["attachments"], [{"child": "1001", "parent": "o:9001", "slot": 9, "bone": False}])
+            await guest.apply(world, 2)
+            self.assertEqual((await guest.backend.capture())["attachments"], world["attachments"])
+            self.command(0, "sim-unslot")
+            await asyncio.sleep(0.35)
+            await guest.apply(await host.capture(), 3)
+            self.assertEqual((await guest.backend.capture())["attachments"], [])
+        asyncio.run(scenario())
+
+    def test_destroyed_animated_object_is_removed_from_presentation_baseline(self):
+        async def scenario():
+            host = NativeHost(self.memories[0], self.root / "saves")
+            await host.initialize()
+            guest = NativeGuest(self.memories[1])
+            await guest.apply(await host.capture(), 1)
+            self.command(0, "visual-object")
+            await asyncio.sleep(0.35)
+            world = await host.capture()
+            self.assertEqual(len(world["presentation_baseline"]), 5)
+            await guest.apply(world, 2)
+            self.command(0, "lamp-delete")
+            await asyncio.sleep(0.35)
+            world = await host.capture()
+            self.assertEqual(world["objects"], [])
+            self.assertEqual(world["presentation_baseline"], [])
+            await guest.apply(world, 3)
+            self.assertEqual((await guest.backend.capture())["objects"], [])
+        asyncio.run(scenario())
+
+    def test_long_idle_control_traffic_does_not_exhaust_gameplay_outcome_cache(self):
+        async def scenario():
+            host = NativeHost(self.memories[0], self.root / "saves")
+            await host.initialize()
+            self.command(0, "idle-burst")
+            def wait_idle():
+                import time
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    line = self.logs[0].get(timeout=max(0.1, deadline-time.monotonic()))
+                    if line.startswith("IDLE:done:"): return line
+                raise AssertionError("idle traffic burst did not finish")
+            self.assertEqual(await asyncio.to_thread(wait_idle), "IDLE:done:0")
+            world = await host.capture()
+            action = {"kind": "go_here", "actor": "2001", "position": [4000, 0, 600]}
+            command = {"serial": 301, "epoch": world["epoch"], "household": "202", "action": action}
+            self.assertEqual((await host.execute(command))["status"], "completed")
+            await host.execute(command)
+            self.assertEqual(len(next(s["queue"] for s in (await host.capture())["sims"] if s["id"] == "2001")), 1)
+        asyncio.run(scenario())
+
+    def test_large_native_frame_uses_one_capture_and_one_apply_rpc(self):
+        async def scenario():
+            host = NativeHost(self.memories[0], self.root / "saves")
+            await host.initialize()
+            guest = NativeGuest(self.memories[1])
+            await guest.apply(await host.capture(), 1)
+            self.command(0, "object-burst")
+            await asyncio.sleep(0.35)
+            operations = []
+            original_host, original_guest = host.rpc.call, guest.rpc.call
+            async def capture_call(op, *args, **kwargs):
+                operations.append(("host", op))
+                return await original_host(op, *args, **kwargs)
+            async def apply_call(op, *args, **kwargs):
+                operations.append(("guest", op))
+                return await original_guest(op, *args, **kwargs)
+            host.rpc.call, guest.rpc.call = capture_call, apply_call
+            world = await host.capture()
+            self.assertEqual(len(world["objects"]), 2001)
+            await guest.apply(world, 2)
+            self.assertEqual(operations, [("host", "catalog_bulk"), ("guest", "mirror_bulk")])
+            local = await guest.backend.capture()
+            self.assertEqual(len(local["objects"]), 2001)
+            self.assertEqual({o["id"] for o in local["objects"]}, {o["id"] for o in world["objects"]})
+        asyncio.run(scenario())
+
+    def test_paged_ipc_remains_compatible_when_bulk_arrays_are_unavailable(self):
+        class PagedMemory:
+            supports_bulk = False
+            def __init__(self, memory): self.memory = memory
+            def read(self, offset, length): return self.memory.read(offset, length)
+            def write(self, offset, data): return self.memory.write(offset, data)
+        async def scenario():
+            host = NativeHost(PagedMemory(self.memories[0]), self.root / "saves")
+            await host.initialize()
+            guest = NativeGuest(PagedMemory(self.memories[1]))
+            await guest.apply(await host.capture(), 1)
+            self.command(0, "lamp-in-remote")
+            self.command(0, "visual")
+            await asyncio.sleep(0.35)
+            await guest.apply(await host.capture(), 2)
+            local = await guest.backend.capture()
+            self.assertTrue(local["objects"][0]["state"]["inventory"])
+            self.assertEqual(next(c["items"] for c in local["containers"] if c["owner"] == "2001"), ["o:9001"])
+            await asyncio.sleep(0.35)
+            self.assertEqual(self.details(1)[4:6], ["1", "4"])
+        asyncio.run(scenario())
+
+    def test_late_join_adopts_observed_machines_and_recovers_after_history_wrap(self):
+        async def scenario():
+            # The proxy is installed before the fixture world loads, while no host
+            # role has been selected. These calls must survive into a late join.
+            self.command(0, "visual")
+            await asyncio.sleep(0.35)
+            host = NativeHost(self.memories[0], self.root / "saves")
+            await host.initialize()
+            world = await host.capture()
+            self.assertEqual(world["presentation"], [])
+            self.assertEqual(len(world["presentation_baseline"]), 5)
+            guest = NativeGuest(self.memories[1])
+            await guest.apply(world, 1)
+            await asyncio.sleep(0.35)
+            self.assertEqual(self.details(1)[4:6], ["1", "4"])
+            self.command(0, "visual-burst")
+            def wait_burst():
+                import time
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    line = self.logs[0].get(timeout=max(0.1, deadline-time.monotonic()))
+                    if line == "BURST:done": return
+                raise AssertionError("presentation burst did not finish")
+            await asyncio.to_thread(wait_burst)
+            world = await host.capture()
+            self.assertGreater(world["presentation_head"], 8192)
+            self.assertGreater(world["presentation_base"], 0)
+            self.assertLessEqual(len(world["presentation"]), 2048)
+            self.assertEqual(len(world["presentation_baseline"]), 5)
+            await guest.apply(world, 2)
+            await asyncio.sleep(0.35)
+            # One old play, one reset stop, one current baseline play. The 3000
+            # completed intervening clips must never be replayed as catch-up.
+            self.assertEqual(self.details(1)[4], "3")
+            await guest.apply(world, 3)
+            await asyncio.sleep(0.35)
+            self.assertEqual(self.details(1)[4], "3")
         asyncio.run(scenario())
 
     def test_intercepted_click_traverses_tcp_and_native_presentation_returns_to_guest(self):

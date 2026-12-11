@@ -1,7 +1,7 @@
 """Typed companion-side RPC for the native TS3 command backend.
 
-This backend intentionally reports missing native presentation/input hooks. It
-cannot currently be used as a claim of full native multiplayer support.
+Capabilities are inspected from the running mod. Contract tests use a substitute
+game API and cannot establish compatibility with the actual Sims 3 runtime.
 """
 import asyncio
 import base64
@@ -21,7 +21,7 @@ def un64(value):
 
 
 def parse_capture(text):
-    world = {"households": [], "sims": [], "objects": [], "presentation": []}
+    world = {"households": [], "sims": [], "objects": [], "presentation": [], "presentation_baseline": [], "containers": [], "attachments": []}
     sims = {}
     objects = {}
     for line in text.splitlines():
@@ -55,9 +55,17 @@ def parse_capture(text):
             if parts[1] not in objects or not token.startswith(("b:", "d:")):
                 raise ProtocolError("invalid object scalar record")
             objects[parts[1]]["state"][parts[2]] = token == "b:1" if token.startswith("b:") else float(token[2:])
-        elif parts[0] == "V" and len(parts) >= 5:
-            world["presentation"].append({"sequence": int(parts[1]), "domain": parts[2], "method": un64(parts[3]),
+        elif parts[0] in ("V", "B") and len(parts) >= 5:
+            world["presentation" if parts[0] == "V" else "presentation_baseline"].append({"sequence": int(parts[1]), "domain": parts[2], "method": un64(parts[3]),
                                           "result": un64(parts[4]), "arguments": [un64(p) for p in parts[5:]]})
+        elif parts[0] == "W" and len(parts) == 3:
+            world["presentation_base"], world["presentation_head"] = int(parts[1]), int(parts[2])
+        elif parts[0] == "I" and len(parts) == 3:
+            world["containers"].append({"owner": parts[1], "items": parts[2].split(",") if parts[2] else []})
+        elif parts[0] == "A" and len(parts) == 5:
+            if parts[4] not in ("0", "1"):
+                raise ProtocolError("invalid attachment bone flag")
+            world["attachments"].append({"child": parts[1], "parent": parts[2], "slot": int(parts[3]), "bone": parts[4] == "1"})
         else:
             raise ProtocolError("unrecognized native snapshot record")
     return validate_world(world)
@@ -115,10 +123,16 @@ class NativeHost:
         self.capabilities = list(type(self).capabilities)
         if "animation_mirror=boundary-stream" in info:
             self.capabilities.append("presentation-sacs-v1")
+        if "containers=inventory-slot" in info:
+            self.capabilities.append("inventory-slot-v1")
         await self.rpc.call("role", ["host"])
         return info
 
     async def capture(self):
+        if getattr(self.rpc.memory, "supports_bulk", False):
+            sequence = int(await self.rpc.call("catalog_bulk"))
+            self.world = parse_capture(self.rpc.memory.read_bulk(self.rpc.epoch, sequence))
+            return self.world
         length = int(await self.rpc.call("catalog"))
         if not 0 <= length <= 8 * 1024**2:
             raise ProtocolError("native capture too large")
