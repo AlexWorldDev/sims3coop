@@ -8,3 +8,5 @@ local/
 refs/
 *.sims3/
 *.sims3.backup/
+**/bin/
+**/obj/

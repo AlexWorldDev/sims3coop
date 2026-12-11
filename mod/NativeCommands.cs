@@ -35,6 +35,11 @@ namespace Sims3Coop
 
         private static void ResetNative()
         {
+            ConfigureGate(false);
+            GuestIntents.Clear(); sIntentSequence = 0; sGuestFault = null; sGuestHousehold = 0; sApplyDepth = 0;
+            sSpeedVote = -1;
+            VisualTape.Clear(); ReplayDrivers.Clear(); sVisualSequence = sVisualApplied = 0; sVisualFault = null;
+            MirrorManaged.Clear(); sMirrorBuffer = null; sMirrorEpoch = null; sMirrorRevision = 0;
             sNativeReply = sNativeCapture = null;
             sNativeRole = "off";
             NativeResults.Clear(); NativeRequests.Clear(); NativeObjects.Clear(); NativeIds.Clear();
@@ -56,7 +61,7 @@ namespace Sims3Coop
                 sNativeReply = NativeResults[request];
                 return;
             }
-            bool mutation = fields[3] != "capture" && fields[3] != "page" && fields[3] != "info";
+            bool mutation = fields[3] != "capture" && fields[3] != "page" && fields[3] != "info" && fields[3] != "poll_input" && fields[3] != "ack_input" && fields[3] != "poll_speed" && fields[3] != "ack_speed" && !fields[3].StartsWith("mirror_") && fields[3] != "bind";
             if (mutation && NativeResults.Count >= 8192) throw new InvalidOperationException("Native outcome cache full; checkpoint and restart required");
             string result;
             try { result = request + "\tok\t" + NativeOperation(fields[3], payload.Split('\t')); }
@@ -73,9 +78,13 @@ namespace Sims3Coop
 
         private static void NativeWatchdog()
         {
-            if (sNativeRole == "host" && (DateTime.UtcNow - sNativeLast).TotalSeconds > 3 &&
+            if ((sNativeRole == "host" || sNativeRole == "guest") && (DateTime.UtcNow - sNativeLast).TotalSeconds > 3 &&
                 Sims3.Gameplay.Gameflow.CurrentGameSpeed != Sims3.SimIFace.Gameflow.GameSpeed.Pause)
-                Sims3.Gameplay.Gameflow.SetGameSpeed(Sims3.SimIFace.Gameflow.GameSpeed.Pause, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates);
+            {
+                sApplyDepth++;
+                try { Sims3.Gameplay.Gameflow.SetGameSpeed(Sims3.SimIFace.Gameflow.GameSpeed.Pause, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates); }
+                finally { sApplyDepth--; }
+            }
         }
 
         private static string B64(string text) { return Convert.ToBase64String(Encoding.UTF8.GetBytes(text ?? "")); }
@@ -120,12 +129,28 @@ namespace Sims3Coop
 
         private static string NativeOperation(string op, string[] p)
         {
-            if (op == "info") return "backend-v2\tgo_here,interact,cancel,menu,move_object,save\tinput_gate=missing\tobject_mirror=missing\tanimation_mirror=missing";
+            if (op == "info") return "backend-v3\tgo_here,interact,cancel,menu,move_object,save\tinput_gate=" + (GateAvailable() ? "installed" : "missing") + "\tobject_mirror=transforms-scalars-lifecycle\tanimation_mirror=" + (InstallBoundaries() ? "boundary-stream" : "missing") + "\tworld_gate=partial";
             if (op == "role")
             {
-                if (p.Length != 1 || (p[0] != "host" && p[0] != "off")) throw new InvalidOperationException("Unsupported native role");
-                sNativeRole = p[0]; Release(); return sNativeRole;
+                if (p.Length != 1 || (p[0] != "host" && p[0] != "off" && p[0] != "guest")) throw new InvalidOperationException("Unsupported native role");
+                if (p[0] == "guest" && Household.ActiveHousehold == null) throw new InvalidOperationException("Select the guest household first");
+                ConfigureGate(p[0] == "guest");
+                sGuestHousehold = p[0] == "guest" ? Household.ActiveHousehold.HouseholdId : 0;
+                sNativeRole = p[0]; if (sNativeRole != "off") ConfigureSpeedCapture(); Release(); return sNativeRole;
             }
+            if (op == "poll_speed") return sSpeedVote.ToString(Inv);
+            if (op == "ack_speed") { if (sSpeedVote == int.Parse(p[0], Inv)) sSpeedVote = -1; return "acked"; }
+            if (op == "poll_input") { if (sNativeRole != "guest") throw new InvalidOperationException("Guest role required"); return PollGuestInput(); }
+            if (op == "ack_input") { AckGuestInput(long.Parse(p[0], Inv)); return "acked"; }
+            if (op == "guest_pause") { sApplyDepth++; try { Sims3.Gameplay.Gameflow.SetGameSpeed(Sims3.SimIFace.Gameflow.GameSpeed.Pause, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates); } finally { sApplyDepth--; } return "paused"; }
+            if (op == "catalog") { sNativeCapture = NativeCapture(); return sNativeCapture.Length.ToString(Inv); }
+            if (op == "page")
+            {
+                int start = int.Parse(p[0], Inv);
+                if (sNativeCapture == null || start < 0 || start > sNativeCapture.Length) throw new InvalidOperationException("Invalid snapshot page");
+                return B64(sNativeCapture.Substring(start, Math.Min(4000, sNativeCapture.Length - start)));
+            }
+            if (op == "bind" || op.StartsWith("mirror_")) return MirrorOperation(op, p);
             if (sNativeRole != "host") throw new InvalidOperationException("Host role required for native backend");
             if (op == "capture") { sNativeCapture = NativeCapture(); return sNativeCapture.Length.ToString(Inv); }
             if (op == "page")
@@ -140,7 +165,9 @@ namespace Sims3Coop
                 if (speed < 0 || speed > 3) throw new InvalidOperationException("Invalid speed");
                 Sims3.SimIFace.Gameflow.GameSpeed value = speed == 0 ? Sims3.SimIFace.Gameflow.GameSpeed.Pause :
                     speed == 1 ? Sims3.SimIFace.Gameflow.GameSpeed.Normal : speed == 2 ? Sims3.SimIFace.Gameflow.GameSpeed.Double : Sims3.SimIFace.Gameflow.GameSpeed.Triple;
-                Sims3.Gameplay.Gameflow.SetGameSpeed(value, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates);
+                sApplyDepth++;
+                try { Sims3.Gameplay.Gameflow.SetGameSpeed(value, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates); }
+                finally { sApplyDepth--; }
                 return speed.ToString(Inv);
             }
             if (op == "save") return NativeSave(p[0]);
@@ -201,6 +228,7 @@ namespace Sims3Coop
 
         private static string NativeCapture()
         {
+            if (sVisualFault != null) throw new InvalidOperationException(sVisualFault);
             StringBuilder output = new StringBuilder();
             int speed = (int)Sims3.Gameplay.Gameflow.CurrentGameSpeed;
             if (Sims3.Gameplay.Gameflow.CurrentGameSpeed == Sims3.SimIFace.Gameflow.GameSpeed.Pause) speed = 0;
@@ -221,6 +249,7 @@ namespace Sims3Coop
                 output.Append("S\t").Append(sim.SimDescription.SimDescriptionId.ToString(Inv)).Append('\t').Append(sim.Household.HouseholdId.ToString(Inv)).Append('\t')
                     .Append(sim.LotCurrent == null ? "0" : sim.LotCurrent.LotId.ToString(Inv)).Append('\t').Append(F(pos.x)).Append('\t').Append(F(pos.y)).Append('\t').Append(F(pos.z));
                 foreach (CommodityKind motive in NativeMotives) output.Append('\t').Append(sim.Motives == null ? "0" : F(sim.Motives.GetValue(motive)));
+                output.Append('\t').Append(F(sim.ForwardVector.x)).Append('\t').Append(F(sim.ForwardVector.y)).Append('\t').Append(F(sim.ForwardVector.z));
                 output.Append('\n');
                 if (sim.InteractionQueue != null)
                     foreach (InteractionInstance interaction in sim.InteractionQueue.InteractionList)
@@ -231,10 +260,14 @@ namespace Sims3Coop
             {
                 if (obj == null || obj is Sim || obj is Terrain || obj is Lot || obj.HasBeenDestroyed || obj.LotCurrent == null) continue;
                 Vector3 pos = obj.Position;
-                output.Append("O\t").Append(NativeObjectId(obj)).Append('\t').Append(B64(obj.GetResourceKey().ToString())).Append('\t').Append(obj.LotCurrent.LotId.ToString(Inv)).Append('\t')
-                    .Append(F(pos.x)).Append('\t').Append(F(pos.y)).Append('\t').Append(F(pos.z)).Append('\t').Append(obj.Charred ? "1" : "0").Append('\t').Append(obj.InInventory ? "1" : "0").Append('\n');
+                ResourceKey key = obj.GetResourceKey();
+                output.Append("O\t").Append(NativeObjectId(obj)).Append('\t').Append(B64(key.InstanceId.ToString(Inv) + "," + key.TypeId.ToString(Inv) + "," + key.GroupId.ToString(Inv))).Append('\t').Append(obj.LotCurrent.LotId.ToString(Inv)).Append('\t')
+                    .Append(F(pos.x)).Append('\t').Append(F(pos.y)).Append('\t').Append(F(pos.z)).Append('\t').Append(obj.Charred ? "1" : "0").Append('\t').Append(obj.InInventory ? "1" : "0")
+                    .Append('\t').Append(F(obj.ForwardVector.x)).Append('\t').Append(F(obj.ForwardVector.y)).Append('\t').Append(F(obj.ForwardVector.z)).Append('\n');
+                CaptureObjectScalars(output, obj);
                 if (output.Length > 8 * 1024 * 1024) throw new InvalidOperationException("Native world snapshot too large");
             }
+            foreach (string line in VisualTape) output.Append("V\t").Append(line).Append('\n');
             return output.ToString();
         }
 

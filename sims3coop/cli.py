@@ -65,6 +65,8 @@ def parser():
     join.add_argument("--pid", type=int, required=True, help="Your TS3W.exe process ID")
     build = sub.add_parser("build", help="Build a .package against your installed game")
     build.add_argument("--game-bin", required=True)
+    engine_build = sub.add_parser("build-engine", help="Prepare a separate experimental queue/heartbeat/funds core override")
+    engine_build.add_argument("--game-bin", required=True)
     demo = sub.add_parser("demo", help="Exercise two synthetic households over real TCP; no game")
     demo.add_argument("--seconds", type=float, default=3)
     sub.add_parser("authority-demo", help="Test interactions/objects/time/save over v2 using a synthetic engine")
@@ -86,6 +88,12 @@ def parser():
     host2.add_argument("--host", default="127.0.0.1")
     host2.add_argument("--port", type=int, default=37464)
     host2.add_argument("--archives", default="local/host-archives")
+    guest2 = sub.add_parser("authority-join", help="Attach experimental native guest with engine gate and presentation adapters")
+    manifest_args(guest2)
+    guest2.add_argument("--pid", type=int, required=True)
+    guest2.add_argument("--invite", required=True)
+    guest2.add_argument("--host", default="127.0.0.1")
+    guest2.add_argument("--port", type=int, default=37464)
     return p
 
 
@@ -129,6 +137,9 @@ def main(argv=None):
         elif args.command == "build":
             from .build import build
             print("Built:", build(args.game_bin))
+        elif args.command == "build-engine":
+            from .build import build_engine_patch
+            print("Prepared a separate local engine override:", build_engine_patch(args.game_bin))
         elif args.command == "demo":
             from .demo import demo
             asyncio.run(demo(args.seconds))
@@ -147,7 +158,7 @@ def main(argv=None):
             if config.get("protocol") != 2 or set(config.get("keys", {})) != {"one", "two"}:
                 raise ValueError("Protocol v2 server configuration required")
             asyncio.run(AuthoritativeServer(config, args.data).run(args.bind, args.port))
-        elif args.command in ("native-info", "authority-host"):
+        elif args.command in ("native-info", "authority-host", "authority-join"):
             from .native import NativeHost, NativeRPC
             from .windows import GameMemory
             memory = GameMemory(args.pid)
@@ -156,12 +167,22 @@ def main(argv=None):
                 if args.command == "native-info":
                     print(asyncio.run(NativeRPC(memory).call("info")))
                 else:
-                    from .authoritative_client import AuthoritativeClient, run_host
+                    from .authoritative_client import AuthoritativeClient, run_host, run_native_guest
                     invite = json.loads(Path(args.invite).read_text(encoding="utf-8"))
                     manifest = make_manifest(args.save, args.game_version, check_inventory(args.inventory))
-                    if {**manifest, "protocol": 2} != invite["manifest"] or invite.get("player") != "one":
-                        raise ValueError("Host invitation, baseline save and installed content must match")
+                    expected_player = "one" if args.command == "authority-host" else "two"
+                    if {**manifest, "protocol": 2} != invite["manifest"] or invite.get("player") != expected_player:
+                        raise ValueError("Player invitation, baseline save and installed content must match")
                     async def host():
+                        if args.command == "authority-join":
+                            from .presentation import NativeGuest
+                            mirror = NativeGuest(memory)
+                            client = await AuthoritativeClient.open(args.host, args.port, invite, mirror.rpc.household)
+                            try:
+                                await run_native_guest(client, mirror)
+                            finally:
+                                await client.close()
+                            return
                         engine = NativeHost(memory, args.saves)
                         print("Native backend:", await engine.initialize(), flush=True)
                         client = await AuthoritativeClient.open(args.host, args.port, invite, engine.rpc.household)

@@ -14,14 +14,14 @@ ROOT = Path(__file__).resolve().parents[1]
 class Launcher:
     def __init__(self, root):
         self.root, self.jobs, self.messages = root, {}, queue.Queue()
-        root.title("Sims 3 Co-op — разработка 0.2")
-        root.geometry("920x750")
-        root.minsize(800, 700)
+        root.title("Sims 3 Co-op — разработка 0.3")
+        root.geometry("960x850")
+        root.minsize(850, 760)
         root.protocol("WM_DELETE_WINDOW", self.close)
         box = ttk.Frame(root, padding=18)
         box.pack(fill="both", expand=True)
         ttk.Label(box, text="The Sims 3 · Вместе в одном городе", font=("Segoe UI", 18, "bold")).pack(anchor="w")
-        ttk.Label(box, text="Разработка 0.2: новая симуляция у хоста. Полная совместная игра в Sims 3 ещё не готова; ниже — старый прототип подключения.",
+        ttk.Label(box, text="Экспериментальная 0.3: перехват ввода гостя, зеркало объектов и команд анимации. В настоящей Sims 3 пока не испытано; есть ограничения.",
                   wraplength=850).pack(anchor="w", pady=(6, 14))
         form = ttk.Frame(box)
         form.pack(fill="x")
@@ -31,7 +31,9 @@ class Launcher:
             ("game", "Папка Game\\Bin", "", "folder"),
             ("save", "Общий исходный сейв .sims3", "", "folder"),
             ("inventory", "Опись контента этого ПК", str(ROOT / "local/content.json"), "file"),
-            ("invite", "Приглашение для двоих", str(ROOT / "local/invite.json"), "file"),
+            ("invite", "Приглашение этого игрока", str(ROOT / "local/room-v3/host.json"), "file"),
+            ("config", "Настройка сервера хоста", str(ROOT / "local/room-v3/server.json"), "file"),
+            ("saves", "Папка Saves у хоста", str(Path.home() / "Documents/Electronic Arts/The Sims 3/Saves"), "folder"),
             ("host", "IP сервера / VPN", "127.0.0.1", None),
             ("bind", "Адрес сервера для запуска", "127.0.0.1", None),
             ("pid", "PID процесса TS3W.exe", "", None),
@@ -43,19 +45,19 @@ class Launcher:
             if picker:
                 ttk.Button(form, text="Обзор", command=lambda k=key, p=picker: self.pick(k, p)).grid(row=row, column=2, padx=(8, 0))
         self.player = tk.StringVar(value="one")
-        ttk.Label(form, text="Игрок").grid(row=7, column=0, sticky="w", pady=4)
-        ttk.Combobox(form, textvariable=self.player, values=("one", "two"), state="readonly", width=12).grid(row=7, column=1, sticky="w")
+        ttk.Label(form, text="Игрок").grid(row=len(rows), column=0, sticky="w", pady=4)
+        ttk.Combobox(form, textvariable=self.player, values=("one", "two"), state="readonly", width=12).grid(row=len(rows), column=1, sticky="w")
         actions = ttk.Frame(box)
         actions.pack(fill="x", pady=(14, 6))
-        for label, callback in (("1. Собрать мод", self.build), ("2. Опись контента", self.make_inventory),
-                                ("3. Приглашение", self.create), ("Демонстрация 0.2 без игры", self.demo)):
+        for label, callback in (("Собрать мод", self.build), ("Собрать перехват", self.build_engine), ("Опись контента", self.make_inventory),
+                                ("Приглашения", self.create), ("Сетевая демонстрация", self.demo)):
             ttk.Button(actions, text=label, command=callback).pack(side="left", padx=(0, 8))
         controls = ttk.Frame(box)
         controls.pack(fill="x", pady=6)
         for label, callback in (("Запустить сервер", self.server), ("Подключить игру", self.join),
                                 ("Остановить всё", self.stop), ("Инструкция", self.open_readme)):
             ttk.Button(controls, text=label, command=callback).pack(side="left", padx=(0, 8))
-        ttk.Label(box, text="Для игры через интернет используйте частную VPN-сеть. one — первый игрок, two — второй. Порт: TCP 37463.",
+        ttk.Label(box, text="one — хост с host.json; two — гость с guest.json. Для гостя нужен отдельный пакет перехвата. Порт: TCP 37464; интернет — через VPN.",
                   wraplength=850).pack(anchor="w", pady=(8, 8))
         self.status = tk.StringVar(value="Игра ещё не проверена. Начните с инструкции или сетевой демонстрации.")
         ttk.Label(box, textvariable=self.status, wraplength=850).pack(anchor="w", pady=(0, 8))
@@ -101,6 +103,9 @@ class Launcher:
     def build(self):
         self.safely(lambda: self.start("сборка", ["build", "--game-bin", self.value("game")]))
 
+    def build_engine(self):
+        self.safely(lambda: self.start("перехват", ["build-engine", "--game-bin", self.value("game")]))
+
     def make_inventory(self):
         # Explicit root order makes the result portable across different drive letters.
         messagebox.showinfo("Опись контента", "Выберите папку всей установленной игры вместе с DLC. Затем можно добавить DCCache и Mods.\n\nУ второго игрока должен быть тот же контент в том же порядке папок.")
@@ -119,17 +124,22 @@ class Launcher:
         return ["--save", self.value("save"), "--inventory", self.value("inventory")]
 
     def create(self):
-        self.safely(lambda: self.start("приглашение", ["create", *self.manifest_args(), "--out", self.value("invite")]))
+        self.safely(lambda: self.start("приглашения", ["create-authority", *self.manifest_args(), "--out", str(Path(self.value("config")).parent)]))
 
     def server(self):
-        self.safely(lambda: self.start("сервер", ["server", "--invite", self.value("invite"), "--bind", self.value("bind")]))
+        self.safely(lambda: self.start("сервер", ["authority-server", "--config", self.value("config"), "--bind", self.value("bind")]))
 
     def join(self):
-        self.safely(lambda: self.start("подключение", ["join", *self.manifest_args(), "--invite", self.value("invite"),
-                                                     "--host", self.value("host"), "--pid", str(int(self.value("pid"))), "--player", self.player.get()]))
+        def connect():
+            args = ["authority-host" if self.player.get() == "one" else "authority-join", *self.manifest_args(),
+                    "--invite", self.value("invite"), "--host", self.value("host"), "--pid", str(int(self.value("pid")))]
+            if self.player.get() == "one":
+                args += ["--saves", self.value("saves")]
+            self.start("подключение", args)
+        self.safely(connect)
 
     def demo(self):
-        self.safely(lambda: self.start("демонстрация 0.2", ["authority-demo"]))
+        self.safely(lambda: self.start("демонстрация протокола", ["authority-demo"]))
 
     def poll(self):
         while True:

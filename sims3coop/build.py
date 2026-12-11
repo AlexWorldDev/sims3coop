@@ -36,10 +36,24 @@ def build(game_bin):
     output_dir = ROOT / "build"
     output_dir.mkdir(exist_ok=True)
     output_dll = output_dir / "Sims3Coop.dll"
+    patcher_project = ROOT / "tools/EnginePatcher/EnginePatcher.csproj"
+    subprocess.run(["dotnet", "build", str(patcher_project), "-c", "Release", "--nologo"], check=True)
+    patcher = ROOT / "tools/EnginePatcher/bin/Release/net6.0/EnginePatcher.dll"
+    generated = output_dir / "generated"
+    generated.mkdir(exist_ok=True)
+    for interface, wrapper in (("Sims3.SimIFace.ISacsProxy", "SacsProxy"), ("Sims3.SimIFace.IAnimation", "AnimationProxy")):
+        for reference in extracted:
+            result = subprocess.run(["dotnet", str(patcher), "proxy", str(reference), interface, wrapper,
+                                     str(generated / (wrapper + ".cs"))], capture_output=True, text=True)
+            if result.returncode == 0:
+                break
+        else:
+            raise ValueError("Cannot generate presentation adapter for " + interface)
     command = [str(compiler), "/nologo", "/noconfig", "/nostdlib+", "/target:library",
                "/platform:x86", "/optimize+", f"/out:{output_dll}"]
     command += [f"/reference:{p}" for p in extracted]
     command += [str(p) for p in sorted((ROOT / "mod").glob("*.cs"))]
+    command += [str(p) for p in sorted(generated.glob("*.cs"))]
     subprocess.run(command, check=True)
     tuning = b'<?xml version="1.0" encoding="utf-8"?><base><Current_Tuning><kInstantiator value="True" /></Current_Tuning></base>'
     writer = PackageWriter()
@@ -55,3 +69,35 @@ def build(game_bin):
     if decoded[:output_dll.stat().st_size] != output_dll.read_bytes():
         raise ValueError("Packaged assembly verification failed")
     return target
+
+
+def build_engine_patch(game_bin):
+    """Prepare a separate core override package. Never edits the installed game."""
+    # First build/extract/validate the script mod using the same game libraries.
+    build(game_bin)
+    patcher = ROOT / "tools/EnginePatcher/bin/Release/net6.0/EnginePatcher.dll"
+    directory = ROOT / "build/engine-patch"
+    directory.mkdir(exist_ok=True)
+    package = Package(str(Path(game_bin) / "gameplay.package"))
+    for i, entry in enumerate(package.find(TYPE_S3SA)):
+        original = ROOT / "refs" / f"gameplay_{i:02}.dll"
+        output = directory / f"gameplay_{i:02}.patched.dll"
+        if output.exists():
+            raise FileExistsError("Previous engine patch exists; select a clean build directory")
+        result = subprocess.run(["dotnet", str(patcher), "patch", str(original), str(output)], capture_output=True, text=True)
+        if result.returncode != 0:
+            continue
+        writer = PackageWriter()
+        wrapped = s3sa_encode(output.read_bytes())
+        original_resource = package.read(entry)
+        if original_resource[0] > 1:
+            import struct
+            count = struct.unpack_from("<i", original_resource, 1)[0]
+            if not 0 <= count <= 1024:
+                raise ValueError("Invalid original S3SA game version")
+            wrapped = original_resource[:5 + count * 2] + wrapped[1:]
+        writer.add(TYPE_S3SA, entry.group, entry.instance, wrapped)
+        target = ROOT / "dist/Sims3Coop.engine-gates.experimental.package"
+        writer.save(str(target))
+        return target
+    raise ValueError("Installed gameplay assemblies do not match mandatory queue/heartbeat/funds signatures")

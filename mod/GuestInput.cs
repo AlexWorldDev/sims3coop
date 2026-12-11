@@ -1,0 +1,155 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Text;
+using Sims3.Gameplay.Actors;
+using Sims3.Gameplay.CAS;
+using Sims3.Gameplay.Core;
+using Sims3.Gameplay.Interactions;
+using Sims3.SimIFace;
+
+namespace Sims3Coop
+{
+    public static partial class Coop
+    {
+        private static Type sGateType;
+        private static int sApplyDepth;
+        private static ulong sGuestHousehold;
+        private static long sIntentSequence;
+        private static readonly SortedDictionary<long, string> GuestIntents = new SortedDictionary<long, string>();
+        private static string sGuestFault;
+        private static int sSpeedVote = -1;
+
+        private static bool GateAvailable()
+        {
+            Type type = typeof(InteractionInstance).Assembly.GetType("Sims3Coop.Injected.AuthorityGate", false);
+            if (type == null) return false;
+            FieldInfo version = type.GetField("Version");
+            return version != null && Convert.ToInt32(version.GetValue(null)) == 2 &&
+                type.GetField("Queue") != null && type.GetField("Heartbeat") != null && type.GetField("Funds") != null && type.GetField("Speed") != null;
+        }
+
+        private static void ConfigureGate(bool guest)
+        {
+            if (!guest)
+            {
+                if (sGateType != null)
+                {
+                    sGateType.GetField("Queue").SetValue(null, null);
+                    sGateType.GetField("Heartbeat").SetValue(null, null);
+                    sGateType.GetField("Funds").SetValue(null, null);
+                    sGateType.GetField("Speed").SetValue(null, null);
+                }
+                sGateType = null;
+                return;
+            }
+            if (!GateAvailable()) throw new InvalidOperationException("Queue/heartbeat/funds engine hooks are not installed");
+            sGateType = typeof(InteractionInstance).Assembly.GetType("Sims3Coop.Injected.AuthorityGate");
+            sGateType.GetField("Queue").SetValue(null, new Predicate<object>(GuestQueueGate));
+            sGateType.GetField("Heartbeat").SetValue(null, new Predicate<object>(GuestEffectsGate));
+            sGateType.GetField("Funds").SetValue(null, new Predicate<object>(GuestEffectsGate));
+        }
+
+        private static bool GuestEffectsGate(object ignored) { return sNativeRole != "guest" || sApplyDepth > 0; }
+
+        private static void ConfigureSpeedCapture()
+        {
+            if (!GateAvailable()) return;
+            sGateType = typeof(InteractionInstance).Assembly.GetType("Sims3Coop.Injected.AuthorityGate");
+            sGateType.GetField("Speed").SetValue(null, new Predicate<object>(CaptureSpeedVote));
+        }
+
+        private static bool CaptureSpeedVote(object value)
+        {
+            if (sNativeRole == "off" || sApplyDepth > 0) return true;
+            int speed = Convert.ToInt32(value);
+            if (speed >= 0 && speed <= 3) sSpeedVote = speed;
+            return false;
+        }
+
+        // Called BEFORE the engine inserts anything into a guest's interaction queue.
+        // Never allow the guest's owned family to run a second local simulation.
+        private static bool GuestQueueGate(object candidate)
+        {
+            if (sNativeRole != "guest" || sApplyDepth > 0) return true;
+            try
+            {
+                InteractionInstance entry = candidate as InteractionInstance;
+                if (entry == null) return false;
+                Sim actor = entry.InstanceActor as Sim;
+                if (actor == null || actor.SimDescription == null || actor.Household == null || actor.Household.HouseholdId != sGuestHousehold) return false;
+                FieldInfo flagField = typeof(InteractionInstance).GetField("mFlags", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (flagField == null) { sGuestFault = "Interaction flags field unavailable"; return false; }
+                int flags = Convert.ToInt32(flagField.GetValue(entry));
+                if ((flags & 0x40) == 0 || (flags & 0x08) != 0) return false;
+                if (GuestIntents.Count >= 128) { sGuestFault = "Input backlog full; no input was executed locally"; return false; }
+                string actorId = actor.SimDescription.SimDescriptionId.ToString(Inv);
+                string definition = entry.InteractionDefinition.GetType().FullName;
+                string intent;
+                if (entry is Terrain.GoHere)
+                {
+                    Vector3 destination;
+                    if (!TryRouteDestination(entry, out destination)) { sGuestFault = "Route destination unavailable"; return false; }
+                    intent = "go_here\t" + actorId + "\t" + F(destination.x) + "\t" + F(destination.y) + "\t" + F(destination.z);
+                }
+                else
+                {
+                    GameObjectTarget target = TargetIdentity(entry.Target);
+                    if (target == null) { sGuestFault = "Interaction target not bound to host"; return false; }
+                    intent = "interact\t" + actorId + "\t" + target.Id + "\t" + B64(definition);
+                }
+                sIntentSequence++;
+                GuestIntents.Add(sIntentSequence, sIntentSequence.ToString(Inv) + "\t" + intent);
+            }
+            catch (Exception ex) { sGuestFault = "Input capture failed: " + ex.GetType().Name; }
+            return false;
+        }
+
+        private sealed class GameObjectTarget { public string Id; }
+        private static GameObjectTarget TargetIdentity(object value)
+        {
+            Sims3.Gameplay.Abstracts.GameObject target = value as Sims3.Gameplay.Abstracts.GameObject;
+            if (target == null) return null;
+            Sim sim = target as Sim;
+            if (sim != null && sim.SimDescription != null) { GameObjectTarget found = new GameObjectTarget(); found.Id = sim.SimDescription.SimDescriptionId.ToString(Inv); return found; }
+            string id;
+            if (!NativeIds.TryGetValue(target, out id)) return null;
+            GameObjectTarget result = new GameObjectTarget(); result.Id = id; return result;
+        }
+
+        private static bool TryRouteDestination(InteractionInstance entry, out Vector3 position)
+        {
+            // Known engine spellings only. Never fall back to Terrain.Singleton.Position.
+            foreach (string name in new string[] { "mDestination", "Destination" })
+            {
+                for (Type type = entry.GetType(); type != null; type = type.BaseType)
+                {
+                    FieldInfo field = type.GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                    if (field != null && field.FieldType == typeof(Vector3)) { position = (Vector3)field.GetValue(entry); return true; }
+                }
+            }
+            position = new Vector3(); return false;
+        }
+
+        private static string PollGuestInput()
+        {
+            if (sGuestFault != null) throw new InvalidOperationException(sGuestFault);
+            StringBuilder output = new StringBuilder();
+            int count = 0;
+            foreach (KeyValuePair<long, string> pair in GuestIntents)
+            {
+                if (++count > 8) break;
+                output.Append(pair.Value).Append('\n');
+            }
+            return B64(output.ToString());
+        }
+
+        private static void AckGuestInput(long sequence)
+        {
+            if (sequence < 0 || sequence > sIntentSequence) throw new InvalidOperationException("Invalid input acknowledgement");
+            List<long> remove = new List<long>();
+            foreach (long id in GuestIntents.Keys) if (id <= sequence) remove.Add(id);
+            foreach (long id in remove) GuestIntents.Remove(id);
+        }
+    }
+}

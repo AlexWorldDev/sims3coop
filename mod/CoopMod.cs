@@ -56,7 +56,7 @@ namespace Sims3Coop
         private static void Schedule(int generation)
         {
             Simulator.AddObject(new OneShotFunctionTask(new Function(new Pump(generation).Run),
-                StopWatch.TickStyles.Seconds, 0.25f));
+                StopWatch.TickStyles.Seconds, 0.05f));
         }
 
         private sealed class Pump

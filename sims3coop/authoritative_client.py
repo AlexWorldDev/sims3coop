@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import inspect
+import logging
 from pathlib import Path
 import secrets
 
@@ -188,6 +189,11 @@ async def run_host(client, engine, folder):
                 await resolve(engine.speed(target_speed))
                 speed = target_speed
             if view:
+                if view["status"] == "ready" and hasattr(engine, "poll_speed"):
+                    vote = await engine.poll_speed()
+                    if vote is not None:
+                        await client.vote_speed(vote)
+                        await engine.ack_speed(vote)
                 if view.get("world"):
                     await client.applied(view)
                 for command in view["commands"]:
@@ -226,3 +232,49 @@ async def run_mirror(client, mirror):
         # Native implementations may only acknowledge once ALL required fields applied.
         await client.applied(view)
         last = view["revision"]
+
+
+async def run_native_guest(client, mirror):
+    async def apply_worlds():
+        last = -1
+        while True:
+            view = await client.wait_world(lambda v: v["revision"] != last and bool(v["world"]))
+            if "presentation-sacs-v1" not in view["capabilities"]:
+                raise ProtocolError("host has no native presentation stream adapter")
+            await mirror.apply(view["world"], view["revision"])
+            await client.applied(view)
+            last = view["revision"]
+    async def forward_input():
+        while mirror.epoch is None:
+            client.check()
+            await asyncio.sleep(0.05)
+        while True:
+            client.check()
+            if client.latest and client.latest["status"] == "ready":
+                vote = int(await mirror.rpc.call("poll_speed"))
+                if vote >= 0:
+                    await client.vote_speed(vote)
+                    await mirror.rpc.call("ack_speed", [vote])
+            for sequence, action in await mirror.inputs():
+                # Stable across retries/reconnects in the same loaded guest world.
+                request = "guest-" + mirror.rpc.epoch + "-" + str(sequence)
+                try:
+                    result = await client.intent(action, request=request)
+                    if result["status"] != "completed":
+                        logging.getLogger("sims3coop").warning("Host refused input %s: %s", sequence, result["result"])
+                except ProtocolError as exc:
+                    client.check()  # a broken channel must not acknowledge unknown outcomes
+                    logging.getLogger("sims3coop").warning("Input %s rejected: %s", sequence, exc)
+                await mirror.ack_input(sequence)
+            await asyncio.sleep(0.05)
+    tasks = [asyncio.create_task(apply_worlds()), asyncio.create_task(forward_input())]
+    try:
+        await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            await mirror.rpc.call("guest_pause", timeout=3)
+        except (OSError, ValueError, TimeoutError):
+            pass

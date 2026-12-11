@@ -79,6 +79,8 @@ def validate_world(source):
             raise ProtocolError("duplicate sim or unknown household")
         sim_ids.add(sim["id"])
         vector(sim.get("position"))
+        if "forward" in sim:
+            vector(sim["forward"])
         if sim.get("lot") != "0":
             identifier(sim.get("lot"))
         motives = sim.get("motives", {})
@@ -108,6 +110,8 @@ def validate_world(source):
         text(obj.get("resource"), 256, "object resource")
         identifier(obj.get("lot"))
         vector(obj.get("position"))
+        if "forward" in obj:
+            vector(obj["forward"])
         state = obj.get("state", {})
         if not isinstance(state, dict) or len(state) > 64:
             raise ProtocolError("invalid object state")
@@ -120,8 +124,27 @@ def validate_world(source):
             if type(value) is float and not math.isfinite(value):
                 raise ProtocolError("invalid object state number")
     # A detached copy prevents callers mutating already validated authoritative state.
+    presentation = source.get("presentation", [])
+    if not isinstance(presentation, list) or len(presentation) > 8192:
+        raise ProtocolError("invalid presentation history")
+    last = 0
+    for event in presentation:
+        if not isinstance(event, dict) or event.get("domain") not in ("SacsProxy", "AnimationProxy"):
+            raise ProtocolError("invalid presentation domain")
+        sequence = integer(event.get("sequence"), 1, 2**53 - 1, "presentation sequence")
+        if sequence != last + 1:
+            raise ProtocolError("presentation history has a gap")
+        last = sequence
+        text(event.get("method"), 2048, "presentation method")
+        text(event.get("result"), 4096, "presentation result")
+        arguments = event.get("arguments")
+        if not isinstance(arguments, list) or len(arguments) > 32:
+            raise ProtocolError("invalid presentation arguments")
+        for token in arguments:
+            text(token, 4096, "presentation argument")
     return copy.deepcopy({"epoch": epoch, "tick": tick, "clock": clock,
-                          "households": houses, "sims": sims, "objects": objects})
+                          "households": houses, "sims": sims, "objects": objects,
+                          "presentation": presentation})
 
 
 def validate_intent(action, household, world, capabilities):

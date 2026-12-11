@@ -21,28 +21,43 @@ def un64(value):
 
 
 def parse_capture(text):
-    world = {"households": [], "sims": [], "objects": []}
+    world = {"households": [], "sims": [], "objects": [], "presentation": []}
     sims = {}
+    objects = {}
     for line in text.splitlines():
         parts = line.split("\t")
         if parts[0] == "T" and len(parts) == 5:
             world.update(epoch=parts[1], tick=int(parts[2]), clock={"ticks": int(parts[3]), "speed": int(parts[4])})
         elif parts[0] == "H" and len(parts) == 4:
             world["households"].append({"id": parts[1], "funds": int(parts[2]), "home_lot": parts[3]})
-        elif parts[0] == "S" and len(parts) == 13:
+        elif parts[0] == "S" and len(parts) in (13, 16):
             sim = {"id": parts[1], "household": parts[2], "lot": parts[3],
                    "position": [float(v) for v in parts[4:7]],
                    "motives": dict(zip(MOTIVES, map(float, parts[7:13]))), "queue": []}
+            if len(parts) == 16:
+                sim["forward"] = list(map(float, parts[13:16]))
             world["sims"].append(sim)
             sims[sim["id"]] = sim
         elif parts[0] == "Q" and len(parts) == 5:
             if parts[1] not in sims:
                 raise ProtocolError("native queue references absent sim")
             sims[parts[1]]["queue"].append({"id": parts[2], "definition": un64(parts[3]), "stage": parts[4]})
-        elif parts[0] == "O" and len(parts) == 9:
-            world["objects"].append({"id": parts[1], "resource": un64(parts[2]), "lot": parts[3],
+        elif parts[0] == "O" and len(parts) in (9, 12):
+            obj = {"id": parts[1], "resource": un64(parts[2]), "lot": parts[3],
                                      "position": [float(v) for v in parts[4:7]],
-                                     "state": {"charred": parts[7] == "1", "inventory": parts[8] == "1"}})
+                                     "state": {"charred": parts[7] == "1", "inventory": parts[8] == "1"}}
+            if len(parts) == 12:
+                obj["forward"] = list(map(float, parts[9:12]))
+            world["objects"].append(obj)
+            objects[obj["id"]] = obj
+        elif parts[0] == "P" and len(parts) == 4:
+            token = un64(parts[3])
+            if parts[1] not in objects or not token.startswith(("b:", "d:")):
+                raise ProtocolError("invalid object scalar record")
+            objects[parts[1]]["state"][parts[2]] = token == "b:1" if token.startswith("b:") else float(token[2:])
+        elif parts[0] == "V" and len(parts) >= 5:
+            world["presentation"].append({"sequence": int(parts[1]), "domain": parts[2], "method": un64(parts[3]),
+                                          "result": un64(parts[4]), "arguments": [un64(p) for p in parts[5:]]})
         else:
             raise ProtocolError("unrecognized native snapshot record")
     return validate_world(world)
@@ -97,11 +112,14 @@ class NativeHost:
 
     async def initialize(self):
         info = await self.rpc.call("info")
+        self.capabilities = list(type(self).capabilities)
+        if "animation_mirror=boundary-stream" in info:
+            self.capabilities.append("presentation-sacs-v1")
         await self.rpc.call("role", ["host"])
         return info
 
     async def capture(self):
-        length = int(await self.rpc.call("capture"))
+        length = int(await self.rpc.call("catalog"))
         if not 0 <= length <= 8 * 1024**2:
             raise ProtocolError("native capture too large")
         pieces = []
@@ -112,6 +130,13 @@ class NativeHost:
 
     async def speed(self, value):
         await self.rpc.call("speed", [value])
+
+    async def poll_speed(self):
+        value = int(await self.rpc.call("poll_speed"))
+        return value if value >= 0 else None
+
+    async def ack_speed(self, value):
+        await self.rpc.call("ack_speed", [value])
 
     async def execute(self, command):
         action = command["action"]

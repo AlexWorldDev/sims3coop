@@ -1,0 +1,156 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Text;
+using Sims3.Gameplay;
+using Sims3.Gameplay.Abstracts;
+using Sims3.Gameplay.Actors;
+using Sims3.Gameplay.CAS;
+using Sims3.Gameplay.Utilities;
+using Sims3.SimIFace;
+
+namespace Sims3Coop
+{
+    public static partial class Coop
+    {
+        private static readonly string[] ScalarProperties = new string[] { "Charred", "IsBroken", "IsDirty", "IsOn", "IsOpen", "IsRunning" };
+        private static readonly Dictionary<string, bool> MirrorManaged = new Dictionary<string, bool>();
+        private static StringBuilder sMirrorBuffer;
+        private static string sMirrorEpoch;
+        private static long sMirrorRevision, sPendingRevision;
+
+        private static PropertyInfo ScalarProperty(GameObject obj, string name)
+        {
+            if (!Contains(ScalarProperties, name)) return null;
+            PropertyInfo property = obj.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
+            return property != null && property.GetIndexParameters().Length == 0 && property.CanRead && property.CanWrite &&
+                (property.PropertyType == typeof(bool) || property.PropertyType == typeof(int) || property.PropertyType == typeof(float)) ? property : null;
+        }
+
+        private static void CaptureObjectScalars(StringBuilder output, GameObject obj)
+        {
+            foreach (string name in ScalarProperties)
+            {
+                PropertyInfo property = ScalarProperty(obj, name);
+                if (property == null) continue;
+                output.Append("P\t").Append(NativeObjectId(obj)).Append('\t').Append(name).Append('\t')
+                    .Append(B64(EncodeVisual(property.GetValue(obj, null)))).Append('\n');
+            }
+        }
+
+        private static string MirrorOperation(string op, string[] p)
+        {
+            if (op == "bind")
+            {
+                if (sNativeRole == "host") throw new InvalidOperationException("Cannot bind remote IDs on the host");
+                GameObject local = NativeTarget(p[1]);
+                if (p[0] == p[1]) { MirrorManaged[p[0]] = true; return "bound"; }
+                if (NativeObjects.ContainsKey(p[0])) throw new InvalidOperationException("Object alias collision");
+                NativeObjects.Remove(p[1]); MirrorManaged.Remove(p[1]); NativeObjects[p[0]] = local; NativeIds[local] = p[0]; MirrorManaged[p[0]] = true;
+                return "bound";
+            }
+            if (sNativeRole != "guest") throw new InvalidOperationException("Guest role required for world application");
+            if (op == "mirror_begin")
+            {
+                if (sMirrorEpoch != null && sMirrorEpoch != p[0]) throw new InvalidOperationException("Host world changed; reload common checkpoint");
+                sMirrorEpoch = p[0]; sPendingRevision = long.Parse(p[1], Inv);
+                if (sPendingRevision < sMirrorRevision) throw new InvalidOperationException("Mirror revision moved backwards");
+                sMirrorBuffer = new StringBuilder(); return "begun";
+            }
+            if (op == "mirror_part")
+            {
+                if (sMirrorBuffer == null) throw new InvalidOperationException("Mirror transaction not started");
+                int offset = int.Parse(p[0], Inv);
+                if (offset != sMirrorBuffer.Length) throw new InvalidOperationException("Mirror part offset mismatch");
+                sMirrorBuffer.Append(Encoding.UTF8.GetString(Convert.FromBase64String(p[1])));
+                if (sMirrorBuffer.Length > 8 * 1024 * 1024) throw new InvalidOperationException("Mirror frame too large");
+                return sMirrorBuffer.Length.ToString(Inv);
+            }
+            if (op != "mirror_commit" || sMirrorBuffer == null) throw new InvalidOperationException("Invalid mirror operation");
+            if (sPendingRevision == sMirrorRevision) { sMirrorBuffer = null; return sMirrorRevision.ToString(Inv); }
+            string[] lines = sMirrorBuffer.ToString().Split('\n');
+            Dictionary<string, bool> objects = new Dictionary<string, bool>();
+            // Validate identities, numbers and available bindings before touching live state.
+            foreach (string line in lines)
+            {
+                if (line.Length == 0) continue;
+                string[] f = line.Split('\t');
+                if (f[0] == "S") { NativeActor(f[1], f[2]); NativeVector(f, 4); }
+                else if (f[0] == "O")
+                {
+                    if (objects.ContainsKey(f[1])) throw new InvalidOperationException("Duplicate mirror object");
+                    objects.Add(f[1], true); NativeVector(f, 4);
+                    string[] key = Encoding.UTF8.GetString(Convert.FromBase64String(f[2])).Split(',');
+                    ulong.Parse(key[0], Inv); uint.Parse(key[1], Inv); uint.Parse(key[2], Inv);
+                    if (f[8] != "0") throw new InvalidOperationException("Inventory ownership replay is not implemented");
+                }
+                else if (f[0] != "T" && f[0] != "H" && f[0] != "Q" && f[0] != "P" && f[0] != "V") throw new InvalidOperationException("Unsupported mirror record");
+            }
+            sApplyDepth++;
+            try
+            {
+                foreach (string line in lines)
+                {
+                    if (line.Length == 0) continue;
+                    string[] f = line.Split('\t');
+                    if (f[0] == "H")
+                    {
+                        Household household = null;
+                        foreach (Household h in Household.sHouseholdList) if (h.HouseholdId.ToString(Inv) == f[1]) { household = h; break; }
+                        if (household == null) throw new InvalidOperationException("Mirror household absent");
+                        household.ModifyFamilyFunds(int.Parse(f[2], Inv) - household.FamilyFunds);
+                    }
+                    else if (f[0] == "S")
+                    {
+                        Sim sim = NativeActor(f[1], f[2]); sim.SetPosition(NativeVector(f, 4));
+                        if (f.Length >= 16) sim.SetForward(NativeVector(f, 13));
+                        for (int i = 0; i < NativeMotives.Length; i++) if (sim.Motives != null) sim.Motives.SetValue(NativeMotives[i], Coordinate(f[7 + i]));
+                    }
+                    else if (f[0] == "O")
+                    {
+                        GameObject obj;
+                        if (!NativeObjects.TryGetValue(f[1], out obj) || obj == null || obj.HasBeenDestroyed)
+                        {
+                            string[] key = Encoding.UTF8.GetString(Convert.FromBase64String(f[2])).Split(',');
+                            obj = GlobalFunctions.CreateObjectOutOfWorld(new ResourceKey(ulong.Parse(key[0], Inv), uint.Parse(key[1], Inv), uint.Parse(key[2], Inv))) as GameObject;
+                            if (obj == null) throw new InvalidOperationException("Object creation failed");
+                            NativeObjects[f[1]] = obj; NativeIds[obj] = f[1]; MirrorManaged[f[1]] = true;
+                        }
+                        obj.SetPosition(NativeVector(f, 4));
+                        if (f.Length >= 12) obj.SetForward(NativeVector(f, 9));
+                        if (obj.Charred != (f[7] == "1") && ScalarProperty(obj, "Charred") == null) throw new InvalidOperationException("Charred state has no supported setter");
+                    }
+                }
+                foreach (string line in lines)
+                {
+                    if (line.Length == 0) continue;
+                    string[] f = line.Split('\t');
+                    if (f[0] == "P")
+                    {
+                        GameObject obj = NativeTarget(f[1]); PropertyInfo property = ScalarProperty(obj, f[2]);
+                        if (property == null) throw new InvalidOperationException("Object scalar codec mismatch");
+                        property.SetValue(obj, DecodeVisual(Encoding.UTF8.GetString(Convert.FromBase64String(f[3])), property.PropertyType), null);
+                    }
+                    else if (f[0] == "V") ApplyVisual(f);
+                }
+                List<string> removed = new List<string>();
+                foreach (string id in MirrorManaged.Keys) if (!objects.ContainsKey(id)) removed.Add(id);
+                foreach (string id in removed) { GameObject obj = NativeTarget(id); obj.Destroy(); NativeObjects.Remove(id); NativeIds.Remove(obj); MirrorManaged.Remove(id); }
+                foreach (string line in lines)
+                {
+                    if (!line.StartsWith("T\t")) continue;
+                    string[] clock = line.Split('\t');
+                    long delta = long.Parse(clock[3], Inv) - SimClock.CurrentTicks;
+                    if (delta < -75) throw new InvalidOperationException("Guest clock is ahead; checkpoint reload required to avoid rewinding alarms");
+                    if (delta > 0) SimClock.StartTime = new DateAndTime(SimClock.StartTime.Ticks + delta);
+                    int speed = int.Parse(clock[4], Inv);
+                    Sims3.Gameplay.Gameflow.SetGameSpeed(speed == 0 ? Sims3.SimIFace.Gameflow.GameSpeed.Pause : speed == 1 ? Sims3.SimIFace.Gameflow.GameSpeed.Normal : speed == 2 ? Sims3.SimIFace.Gameflow.GameSpeed.Double : Sims3.SimIFace.Gameflow.GameSpeed.Triple, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates);
+                }
+                sMirrorRevision = sPendingRevision;
+                sMirrorBuffer = null;
+                return sMirrorRevision.ToString(Inv);
+            }
+            finally { sApplyDepth--; }
+        }
+    }
+}

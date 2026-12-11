@@ -8,12 +8,12 @@ FOLDERS = ["sims3coop", "mod", "tests", "third_party", "tools", "docs", ".github
 
 
 def main():
-    target = ROOT / "release/Sims3Coop-0.2-source.zip"
+    target = ROOT / "release/Sims3Coop-0.3-source.zip"
     target.parent.mkdir(exist_ok=True)
     paths = [ROOT / name for name in FILES]
     for folder in FOLDERS:
         paths.extend(p for p in (ROOT / folder).rglob("*") if p.is_file()
-                     and "__pycache__" not in p.parts and p.suffix != ".pyc")
+                     and not {"__pycache__", "bin", "obj"}.intersection(p.parts) and p.suffix != ".pyc")
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(paths):
             archive.write(path, "Sims3Coop/" + path.relative_to(ROOT).as_posix())
