@@ -163,6 +163,23 @@ class AuthorityTests(unittest.TestCase):
             self.room.publish("one", invalid, self.engine.capabilities)
         self.assertEqual(original, self.room.world)
 
+    def test_frozen_mirror_pauses_even_if_host_continues_to_publish(self):
+        self.room.vote_speed("one", 1)
+        self.room.vote_speed("two", 1)
+        self.clock += 6
+        self.publish()
+        self.room.acknowledge("one", self.engine.world["epoch"], self.room.revision)
+        self.assertEqual(self.room.effective_speed(), 0)
+        with self.assertRaisesRegex(ProtocolError, "waiting"):
+            self.submit()
+
+    def test_checkpoint_timeout_remains_paused(self):
+        self.room.request_checkpoint("one", "timeout-save")
+        self.clock += 601
+        self.room.advance_checkpoint()
+        self.assertEqual(self.room.checkpoint["stage"], "failed")
+        self.assertEqual(self.room.effective_speed(), 0)
+
 
 class JournalRecoveryTests(unittest.TestCase):
     def test_restart_preserves_outcome_reservations_and_rejects_other_session(self):

@@ -1,0 +1,157 @@
+"""Typed companion-side RPC for the native TS3 command backend.
+
+This backend intentionally reports missing native presentation/input hooks. It
+cannot currently be used as a claim of full native multiplayer support.
+"""
+import asyncio
+import base64
+from pathlib import Path
+import secrets
+import time
+
+from .mailbox import INBOUND, OUTBOUND, parse_state, read_slot, write_slot
+from .protocol import ProtocolError
+from .world import validate_world
+
+MOTIVES = ("Hunger", "Energy", "Bladder", "Social", "Hygiene", "Fun")
+
+
+def un64(value):
+    return base64.b64decode(value, validate=True).decode("utf-8")
+
+
+def parse_capture(text):
+    world = {"households": [], "sims": [], "objects": []}
+    sims = {}
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if parts[0] == "T" and len(parts) == 5:
+            world.update(epoch=parts[1], tick=int(parts[2]), clock={"ticks": int(parts[3]), "speed": int(parts[4])})
+        elif parts[0] == "H" and len(parts) == 4:
+            world["households"].append({"id": parts[1], "funds": int(parts[2]), "home_lot": parts[3]})
+        elif parts[0] == "S" and len(parts) == 13:
+            sim = {"id": parts[1], "household": parts[2], "lot": parts[3],
+                   "position": [float(v) for v in parts[4:7]],
+                   "motives": dict(zip(MOTIVES, map(float, parts[7:13]))), "queue": []}
+            world["sims"].append(sim)
+            sims[sim["id"]] = sim
+        elif parts[0] == "Q" and len(parts) == 5:
+            if parts[1] not in sims:
+                raise ProtocolError("native queue references absent sim")
+            sims[parts[1]]["queue"].append({"id": parts[2], "definition": un64(parts[3]), "stage": parts[4]})
+        elif parts[0] == "O" and len(parts) == 9:
+            world["objects"].append({"id": parts[1], "resource": un64(parts[2]), "lot": parts[3],
+                                     "position": [float(v) for v in parts[4:7]],
+                                     "state": {"charred": parts[7] == "1", "inventory": parts[8] == "1"}})
+        else:
+            raise ProtocolError("unrecognized native snapshot record")
+    return validate_world(world)
+
+
+class NativeRPC:
+    def __init__(self, memory):
+        self.memory = memory
+        first = read_slot(memory, OUTBOUND)
+        if not first:
+            raise ProtocolError("native mod is not ready")
+        state = parse_state(first[1])
+        self.epoch, self.household = state["epoch"], state["household"]
+        old = read_slot(memory, INBOUND)
+        self.seq = old[0] + 2 if old else 2
+        self.lock = asyncio.Lock()
+
+    async def call(self, operation, parts=(), *, request=None, timeout=10):
+        async with self.lock:
+            request = request or secrets.token_hex(16)
+            payload = "\t".join(str(p) for p in parts)
+            if any("\t" in str(p) or "\n" in str(p) for p in parts):
+                raise ProtocolError("invalid native argument delimiter")
+            data = base64.b64encode(payload.encode("utf-8")).decode("ascii")
+            write_slot(self.memory, INBOUND, self.seq, f"NATIVE|{self.epoch}|{request}|{operation}|{data}")
+            self.seq += 2
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                item = read_slot(self.memory, OUTBOUND)
+                if item:
+                    state = parse_state(item[1])
+                    if state["epoch"] != self.epoch:
+                        raise ProtocolError("native world changed during RPC")
+                    if state["native_reply"]:
+                        result = un64(state["native_reply"]).split("\t", 2)
+                        if len(result) == 3 and result[0] == request:
+                            if result[1] != "ok":
+                                raise ProtocolError("native operation failed: " + un64(result[2]))
+                            return result[2]
+                await asyncio.sleep(0.03)
+            # Do not silently mint a different request ID and repeat a side effect.
+            raise TimeoutError("native RPC timed out; outcome unknown for " + request)
+
+
+class NativeHost:
+    capabilities = ["go_here", "interact", "cancel", "menu", "move_object", "save"]
+
+    def __init__(self, memory, saves_folder):
+        self.rpc = NativeRPC(memory)
+        self.saves = Path(saves_folder).resolve()
+        self.world = None
+
+    async def initialize(self):
+        info = await self.rpc.call("info")
+        await self.rpc.call("role", ["host"])
+        return info
+
+    async def capture(self):
+        length = int(await self.rpc.call("capture"))
+        if not 0 <= length <= 8 * 1024**2:
+            raise ProtocolError("native capture too large")
+        pieces = []
+        for offset in range(0, length, 4000):
+            pieces.append(un64(await self.rpc.call("page", [offset])))
+        self.world = parse_capture("".join(pieces))
+        return self.world
+
+    async def speed(self, value):
+        await self.rpc.call("speed", [value])
+
+    async def execute(self, command):
+        action = command["action"]
+        if not self.world or command["epoch"] != self.world["epoch"]:
+            raise ProtocolError("native command refers to stale host world")
+        kind = action["kind"]
+        household = next((s["household"] for s in self.world["sims"] if s["id"] == action.get("actor")), None)
+        if command.get("household") is not None:
+            household = command["household"]
+        if kind == "move_object":
+            if household is None:
+                household = next((h["id"] for h in self.world["households"] if h.get("home_lot") == next(o["lot"] for o in self.world["objects"] if o["id"] == action["target"])), None)
+            parts = [household, action["target"], *action["position"]]
+        else:
+            parts = [household, action["actor"]]
+            if kind == "go_here":
+                parts += action["position"]
+            elif kind in ("interact", "menu"):
+                parts += [action["target"]]
+                if kind == "interact":
+                    parts += [action["definition"]]
+            elif kind == "cancel":
+                parts += [action["interaction"]]
+        try:
+            result = await self.rpc.call(kind, parts, request="command-" + str(command["serial"]))
+        except ProtocolError as exc:
+            return {"status": "failed", "result": {"reason": str(exc)}}
+        if kind == "menu":
+            result = {"definitions": [un64(line) for line in un64(result).splitlines()]}
+        elif kind in ("interact", "go_here"):
+            result = {"interaction": result, "queued": True}
+        else:
+            result = {"native": result}
+        return {"status": "completed", "result": result}
+
+    async def save(self, request):
+        target = self.saves / ("Coop_" + request + ".sims3")
+        if target.exists():
+            raise ValueError("native checkpoint target already exists")
+        name = await self.rpc.call("save", [request], request="save-" + request, timeout=300)
+        if name != target.name or not target.is_dir():
+            raise ProtocolError("native saver did not produce the expected save directory")
+        return target

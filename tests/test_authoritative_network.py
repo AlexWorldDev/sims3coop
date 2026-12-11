@@ -1,0 +1,97 @@
+import asyncio
+import base64
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from sims3coop.authoritative_client import AuthoritativeClient, run_host, run_mirror
+from sims3coop.authoritative_net import AuthoritativeServer
+from sims3coop.checkpoints import restore_archive
+from sims3coop.protocol import ProtocolError
+from sims3coop.reference_engine import ReferenceEngine, ReferenceMirror
+from sims3coop.session_v2 import create_session
+
+
+class AuthoritativeNetworkTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        manifest = {"protocol": 2, "game_version": "1.67.2.024037", "save_sha256": "0" * 64, "content_sha256": "1" * 64}
+        config, self.host_invite, self.guest_invite = create_session(manifest, self.root / "invites")
+        self.server = AuthoritativeServer(config, self.root / "server")
+        self.listener = await asyncio.start_server(self.server.handle, "127.0.0.1", 0, limit=65536)
+        self.port = self.listener.sockets[0].getsockname()[1]
+        self.host = await AuthoritativeClient.open("127.0.0.1", self.port, self.host_invite, "101")
+        self.engine = ReferenceEngine(save_root=self.root / "native-saves")
+        self.host_task = asyncio.create_task(run_host(self.host, self.engine, self.root / "host-archives"))
+        self.guest = await AuthoritativeClient.open("127.0.0.1", self.port, self.guest_invite, "202")
+        self.mirror = ReferenceMirror()
+        self.mirror_task = asyncio.create_task(run_mirror(self.guest, self.mirror))
+        await self.guest.wait_world(lambda v: v["status"] == "ready", timeout=6)
+
+    async def asyncTearDown(self):
+        for task in (self.host_task, self.mirror_task):
+            task.cancel()
+        await asyncio.gather(self.host_task, self.mirror_task, return_exceptions=True)
+        await self.host.close()
+        await self.guest.close()
+        self.listener.close()
+        await self.listener.wait_closed()
+        await self.server.close()
+        self.temp.cleanup()
+
+    async def test_complete_interaction_object_clock_checkpoint_roundtrip(self):
+        await self.host.vote_speed(1)
+        await self.guest.vote_speed(1)
+        outcome = await self.guest.intent({"kind": "interact", "actor": "2001", "target": "obj:coffee", "definition": "Synthetic.DrinkCoffee"})
+        self.assertEqual(outcome["status"], "completed")
+        await self.guest.wait_world(lambda v: v["world"]["objects"][0]["state"]["uses"] == 1)
+        self.assertEqual(self.engine.executions, 1)
+        self.assertEqual(self.guest.latest["world"]["households"][1]["funds"], 16995)
+        self.assertGreater(self.guest.latest["world"]["clock"]["ticks"], 1000)
+        checkpoint = await self.guest.checkpoint("save-network", timeout=10)
+        self.assertEqual(checkpoint["stage"], "complete")
+        downloaded = self.root / "download.zip"
+        digest = await self.guest.download("save-network", downloaded)
+        self.assertEqual(digest, checkpoint["sha256"])
+        destination = self.root / "restored.sims3"
+        restore_archive(downloaded, destination, digest)
+        saved = json.loads((destination / "SYNTHETIC_NOT_A_SIMS_SAVE.nhd").read_text())
+        self.assertEqual(saved["objects"][0]["state"]["uses"], 1)
+        self.assertEqual(saved["clock"]["speed"], 0)
+
+    async def test_guest_key_cannot_impersonate_host(self):
+        forged = {**self.guest_invite, "player": "one"}
+        with self.assertRaisesRegex(ProtocolError, "authentication"):
+            await AuthoritativeClient.open("127.0.0.1", self.port, forged, "101")
+
+    async def test_wrong_family_command_rejected_without_disconnect(self):
+        with self.assertRaisesRegex(ProtocolError, "not owned"):
+            await self.guest.intent({"kind": "go_here", "actor": "1001", "position": [0, 0, 0]})
+        outcome = await self.guest.intent({"kind": "go_here", "actor": "2001", "position": [5000, 0, 500]})
+        self.assertEqual(outcome["status"], "completed")
+
+    async def test_large_world_is_fragmented_and_mirrored_without_truncation(self):
+        self.engine.world["objects"] += [{"id": "o:" + str(i), "resource": "SYNTHETIC/object", "lot": "11", "position": [i, 0, 0], "state": {"name": "x" * 80}} for i in range(1200)]
+        view = await self.guest.wait_world(lambda v: len(v["world"]["objects"]) == 1202)
+        self.assertEqual(len(view["world"]["objects"]), 1202)
+        self.assertFalse(self.mirror_task.done())
+
+    async def test_no_checkpoint_capability_rejection_returns_promptly(self):
+        self.engine.capabilities = [x for x in self.engine.capabilities if x != "save"]
+        await self.guest.wait_world(lambda v: "save" not in v["capabilities"])
+        with self.assertRaisesRegex(ProtocolError, "native saving"):
+            await self.guest.checkpoint("no-save", timeout=3)
+
+    async def test_result_pagination_and_old_request_replay(self):
+        action = {"kind": "go_here", "actor": "2001", "position": [2500, 0, 500]}
+        last = 0
+        for index in range(140):
+            command = self.server.journal.accept("two", "old-" + str(index), self.engine.world["epoch"], action)
+            last = command["serial"]
+            self.server.journal.dispatch(last)
+            self.server.journal.finish(last, command["epoch"], "completed", {"fixture": index})
+        await self.guest.wait_world(lambda v: self.guest.result_cursor >= last)
+        replay = await self.guest.intent(action, request="old-0")
+        self.assertEqual(replay["result"], {"fixture": 0})

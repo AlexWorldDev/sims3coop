@@ -26,7 +26,7 @@ class WindowsBridgeTests(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory()
         cls.exe = Path(cls.temp.name) / "TS3W.exe"
         result = subprocess.run([str(CSC), "/nologo", "/target:exe", "/platform:x86", "/optimize+",
-                                 "/out:" + str(cls.exe), str(ROOT / "mod/CoopMod.cs"),
+                                 "/out:" + str(cls.exe), *[str(p) for p in sorted((ROOT / "mod").glob("*.cs"))],
                                  str(ROOT / "tests/fixtures/EngineContract.cs")], capture_output=True, text=True)
         if result.returncode:
             raise AssertionError("C# fixture compile failed: " + result.stdout + result.stderr)
@@ -96,6 +96,36 @@ class WindowsBridgeTests(unittest.TestCase):
     def test_writes_outside_command_mailbox_are_blocked(self):
         with self.assertRaises(ValueError):
             self.memory.write(0, b"bad")
+
+    def test_native_snapshot_includes_both_families_motives_and_clock(self):
+        from sims3coop.native import NativeHost
+        async def scenario():
+            host = NativeHost(self.memory, Path(self.temp.name) / "saves")
+            info = await host.initialize()
+            self.assertIn("input_gate=missing", info)
+            world = await host.capture()
+            self.assertEqual({s["household"] for s in world["sims"]}, {"101", "202"})
+            self.assertEqual(world["clock"]["ticks"], 1000)
+            self.assertIn("Energy", world["sims"][0]["motives"])
+        asyncio.run(scenario())
+
+    def test_native_route_is_queued_once_and_cancellation_reaches_host_queue(self):
+        from sims3coop.native import NativeHost
+        async def scenario():
+            host = NativeHost(self.memory, Path(self.temp.name) / "saves")
+            await host.initialize()
+            world = await host.capture()
+            command = {"serial": 17, "epoch": world["epoch"], "action": {"kind": "go_here", "actor": "2001", "position": [5000, 0, 1000]}}
+            first = await host.execute(command)
+            repeat = await host.execute(command)
+            self.assertEqual(first, repeat)
+            world = await host.capture()
+            queue = next(s["queue"] for s in world["sims"] if s["id"] == "2001")
+            self.assertEqual(len(queue), 1)
+            await host.execute({"serial": 18, "epoch": world["epoch"], "action": {"kind": "cancel", "actor": "2001", "interaction": queue[0]["id"]}})
+            world = await host.capture()
+            self.assertEqual(next(s["queue"] for s in world["sims"] if s["id"] == "2001"), [])
+        asyncio.run(scenario())
 
     def test_stale_world_epoch_cannot_apply(self):
         self.send("APPLY|1|101|202|99000|2001,9999,0,500")

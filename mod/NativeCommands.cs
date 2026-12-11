@@ -1,0 +1,262 @@
+// Native backend for protocol v2. C# 2.0; no desktop IO/network APIs.
+// Native UI interception and complete object/animation presentation are separate
+// capabilities: this command backend must never advertise those as implemented.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using Sims3.Gameplay;
+using Sims3.Gameplay.Abstracts;
+using Sims3.Gameplay.Actors;
+using Sims3.Gameplay.Autonomy;
+using Sims3.Gameplay.CAS;
+using Sims3.Gameplay.Core;
+using Sims3.Gameplay.Interactions;
+using Sims3.Gameplay.ActorSystems;
+using Sims3.Gameplay.Utilities;
+using Sims3.SimIFace;
+using Sims3.UI;
+
+namespace Sims3Coop
+{
+    public static partial class Coop
+    {
+        private static string sNativeReply;
+        private static string sNativeRole = "off";
+        private static string sNativeCapture;
+        private static DateTime sNativeLast = DateTime.MinValue;
+        private static readonly Dictionary<string, string> NativeResults = new Dictionary<string, string>();
+        private static readonly Dictionary<string, string> NativeRequests = new Dictionary<string, string>();
+        private static readonly Dictionary<string, GameObject> NativeObjects = new Dictionary<string, GameObject>();
+        private static readonly Dictionary<GameObject, string> NativeIds = new Dictionary<GameObject, string>();
+        private static readonly CommodityKind[] NativeMotives = new CommodityKind[] {
+            CommodityKind.Hunger, CommodityKind.Energy, CommodityKind.Bladder,
+            CommodityKind.Social, CommodityKind.Hygiene, CommodityKind.Fun };
+
+        private static void ResetNative()
+        {
+            sNativeReply = sNativeCapture = null;
+            sNativeRole = "off";
+            NativeResults.Clear(); NativeRequests.Clear(); NativeObjects.Clear(); NativeIds.Clear();
+            sNativeLast = DateTime.MinValue;
+        }
+
+        private static void HandleNative(string[] fields)
+        {
+            if (fields.Length != 5 || fields[1] != sEpoch.ToString(Inv))
+                throw new InvalidOperationException("Native command belongs to another world");
+            string request = fields[2];
+            if (request.Length == 0 || request.Length > 100) throw new InvalidOperationException("Invalid native request ID");
+            string payload = Encoding.UTF8.GetString(Convert.FromBase64String(fields[4]));
+            string identity = fields[3] + "|" + payload;
+            sNativeLast = DateTime.UtcNow;
+            if (NativeResults.ContainsKey(request))
+            {
+                if (NativeRequests[request] != identity) throw new InvalidOperationException("Native request ID reused");
+                sNativeReply = NativeResults[request];
+                return;
+            }
+            bool mutation = fields[3] != "capture" && fields[3] != "page" && fields[3] != "info";
+            if (mutation && NativeResults.Count >= 8192) throw new InvalidOperationException("Native outcome cache full; checkpoint and restart required");
+            string result;
+            try { result = request + "\tok\t" + NativeOperation(fields[3], payload.Split('\t')); }
+            catch (Exception ex) { result = request + "\terror\t" + B64(ex.GetType().Name + ": " + ex.Message); }
+            // Cache side effects for the entire world lifetime. Read operations use unique
+            // IDs but do not fill the command cache. Mutations never silently evict outcomes.
+            if (mutation)
+            {
+                NativeRequests.Add(request, identity);
+                NativeResults.Add(request, result);
+            }
+            sNativeReply = result;
+        }
+
+        private static void NativeWatchdog()
+        {
+            if (sNativeRole == "host" && (DateTime.UtcNow - sNativeLast).TotalSeconds > 3 &&
+                Sims3.Gameplay.Gameflow.CurrentGameSpeed != Sims3.SimIFace.Gameflow.GameSpeed.Pause)
+                Sims3.Gameplay.Gameflow.SetGameSpeed(Sims3.SimIFace.Gameflow.GameSpeed.Pause, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates);
+        }
+
+        private static string B64(string text) { return Convert.ToBase64String(Encoding.UTF8.GetBytes(text ?? "")); }
+        private static string F(float value) { return value.ToString("R", Inv); }
+        private static Vector3 NativeVector(string[] parts, int offset)
+        { return new Vector3(Coordinate(parts[offset]), Coordinate(parts[offset + 1]), Coordinate(parts[offset + 2])); }
+
+        private static Sim NativeActor(string id, string household)
+        {
+            SimDescription desc = SimDescription.Find(ulong.Parse(id, Inv));
+            if (desc == null || desc.Household == null || desc.Household.HouseholdId.ToString(Inv) != household || desc.CreatedSim == null)
+                throw new InvalidOperationException("Native actor absent or household membership changed");
+            return desc.CreatedSim;
+        }
+
+        private static GameObject NativeTarget(string id)
+        {
+            if (id.StartsWith("o:"))
+            {
+                GameObject obj;
+                if (!NativeObjects.TryGetValue(id, out obj) || obj == null || obj.HasBeenDestroyed)
+                    throw new InvalidOperationException("Native object no longer exists");
+                return obj;
+            }
+            SimDescription desc = SimDescription.Find(ulong.Parse(id, Inv));
+            if (desc == null || desc.CreatedSim == null) throw new InvalidOperationException("Target sim is absent");
+            return desc.CreatedSim;
+        }
+
+        private static string NativeObjectId(GameObject obj)
+        {
+            Sim sim = obj as Sim;
+            if (sim != null && sim.SimDescription != null) return sim.SimDescription.SimDescriptionId.ToString(Inv);
+            string id;
+            if (NativeIds.TryGetValue(obj, out id)) return id;
+            // Host assigns IDs. Guest binding must use baseline resource/lot/position,
+            // not assume this runtime ObjectGuid equals the guest's ObjectGuid.
+            id = "o:" + obj.ObjectId.Value.ToString(Inv);
+            NativeIds.Add(obj, id); NativeObjects.Add(id, obj);
+            return id;
+        }
+
+        private static string NativeOperation(string op, string[] p)
+        {
+            if (op == "info") return "backend-v2\tgo_here,interact,cancel,menu,move_object,save\tinput_gate=missing\tobject_mirror=missing\tanimation_mirror=missing";
+            if (op == "role")
+            {
+                if (p.Length != 1 || (p[0] != "host" && p[0] != "off")) throw new InvalidOperationException("Unsupported native role");
+                sNativeRole = p[0]; Release(); return sNativeRole;
+            }
+            if (sNativeRole != "host") throw new InvalidOperationException("Host role required for native backend");
+            if (op == "capture") { sNativeCapture = NativeCapture(); return sNativeCapture.Length.ToString(Inv); }
+            if (op == "page")
+            {
+                int start = int.Parse(p[0], Inv);
+                if (sNativeCapture == null || start < 0 || start > sNativeCapture.Length) throw new InvalidOperationException("Invalid snapshot page");
+                return B64(sNativeCapture.Substring(start, Math.Min(4000, sNativeCapture.Length - start)));
+            }
+            if (op == "speed")
+            {
+                int speed = int.Parse(p[0], Inv);
+                if (speed < 0 || speed > 3) throw new InvalidOperationException("Invalid speed");
+                Sims3.SimIFace.Gameflow.GameSpeed value = speed == 0 ? Sims3.SimIFace.Gameflow.GameSpeed.Pause :
+                    speed == 1 ? Sims3.SimIFace.Gameflow.GameSpeed.Normal : speed == 2 ? Sims3.SimIFace.Gameflow.GameSpeed.Double : Sims3.SimIFace.Gameflow.GameSpeed.Triple;
+                Sims3.Gameplay.Gameflow.SetGameSpeed(value, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates);
+                return speed.ToString(Inv);
+            }
+            if (op == "save") return NativeSave(p[0]);
+            if (op == "move_object")
+            {
+                GameObject target = NativeTarget(p[1]);
+                Household home = null;
+                foreach (Household h in Household.sHouseholdList) if (h.HouseholdId.ToString(Inv) == p[0]) { home = h; break; }
+                if (target is Sim || home == null || home.LotHome == null || target.LotCurrent != home.LotHome)
+                    throw new InvalidOperationException("Cannot move an object outside owned home lot");
+                target.SetPosition(NativeVector(p, 2));
+                return "moved";
+            }
+            Sim actor = NativeActor(p[1], p[0]);
+            if (actor.InteractionQueue == null) throw new InvalidOperationException("Actor has no native queue");
+            if (op == "cancel")
+            {
+                ulong iid = ulong.Parse(p[2], Inv);
+                foreach (InteractionInstance interaction in new List<InteractionInstance>(actor.InteractionQueue.InteractionList))
+                    if (interaction.Id == iid) { actor.InteractionQueue.CancelInteraction(interaction, false); return "cancelled"; }
+                return "already-absent";
+            }
+            if (op == "go_here")
+            {
+                Vector3 position = NativeVector(p, 2);
+                InteractionDefinition definition = Terrain.GoHere.GetSingleton(actor, position);
+                Terrain.GoHere instance = definition.CreateInstance(Terrain.Singleton, actor,
+                    new InteractionPriority(InteractionPriorityLevel.UserDirected), false, true) as Terrain.GoHere;
+                if (instance == null) throw new InvalidOperationException("Native GoHere unavailable");
+                instance.SetDestination(position, false);
+                if (!actor.InteractionQueue.Add(instance)) throw new InvalidOperationException("Native route rejected by queue");
+                return instance.Id.ToString(Inv);
+            }
+            if (op == "menu" || op == "interact")
+            {
+                GameObject target = NativeTarget(p[2]);
+                List<InteractionObjectPair> pairs = target.InInventory ? target.GetAllInventoryInteractionsForActor(actor) : target.GetAllInteractionsForActor(actor);
+                StringBuilder choices = new StringBuilder();
+                InteractionDefinition selected = null;
+                int count = 0;
+                foreach (InteractionObjectPair pair in pairs)
+                {
+                    string name = pair.InteractionDefinition.GetType().FullName;
+                    choices.Append(B64(name)).Append('\n');
+                    if (op == "interact" && name == p[3]) { selected = pair.InteractionDefinition; count++; }
+                }
+                if (op == "menu") return B64(choices.ToString());
+                // Ambiguous menus/pickers are refused; do not guess a variant or run a
+                // client-provided type with Activator/Invoke.
+                if (count != 1) throw new InvalidOperationException("Native interaction definition absent or ambiguous");
+                InteractionInstance instance = selected.CreateInstance(target, actor,
+                    new InteractionPriority(InteractionPriorityLevel.UserDirected), false, true);
+                if (instance == null || !actor.InteractionQueue.Add(instance)) throw new InvalidOperationException("Native interaction queue rejected action");
+                return instance.Id.ToString(Inv);
+            }
+            throw new InvalidOperationException("Unsupported native operation");
+        }
+
+        private static string NativeCapture()
+        {
+            StringBuilder output = new StringBuilder();
+            int speed = (int)Sims3.Gameplay.Gameflow.CurrentGameSpeed;
+            if (Sims3.Gameplay.Gameflow.CurrentGameSpeed == Sims3.SimIFace.Gameflow.GameSpeed.Pause) speed = 0;
+            else if (Sims3.Gameplay.Gameflow.CurrentGameSpeed == Sims3.SimIFace.Gameflow.GameSpeed.Normal) speed = 1;
+            else if (Sims3.Gameplay.Gameflow.CurrentGameSpeed == Sims3.SimIFace.Gameflow.GameSpeed.Double) speed = 2;
+            else speed = 3;
+            output.Append("T\t").Append(sEpoch.ToString(Inv)).Append('\t').Append(sTick.ToString(Inv)).Append('\t').Append(SimClock.CurrentTicks.ToString(Inv)).Append('\t').Append(speed.ToString(Inv)).Append('\n');
+            foreach (Household house in Household.sHouseholdList)
+            {
+                if (house == null) continue;
+                output.Append("H\t").Append(house.HouseholdId.ToString(Inv)).Append('\t').Append(house.FamilyFunds.ToString(Inv)).Append('\t')
+                    .Append(house.LotHome == null ? "0" : house.LotHome.LotId.ToString(Inv)).Append('\n');
+            }
+            foreach (Sim sim in LotManager.Actors)
+            {
+                if (sim == null || sim.SimDescription == null || sim.Household == null) continue;
+                Vector3 pos = sim.Position;
+                output.Append("S\t").Append(sim.SimDescription.SimDescriptionId.ToString(Inv)).Append('\t').Append(sim.Household.HouseholdId.ToString(Inv)).Append('\t')
+                    .Append(sim.LotCurrent == null ? "0" : sim.LotCurrent.LotId.ToString(Inv)).Append('\t').Append(F(pos.x)).Append('\t').Append(F(pos.y)).Append('\t').Append(F(pos.z));
+                foreach (CommodityKind motive in NativeMotives) output.Append('\t').Append(sim.Motives == null ? "0" : F(sim.Motives.GetValue(motive)));
+                output.Append('\n');
+                if (sim.InteractionQueue != null)
+                    foreach (InteractionInstance interaction in sim.InteractionQueue.InteractionList)
+                        output.Append("Q\t").Append(sim.SimDescription.SimDescriptionId.ToString(Inv)).Append('\t').Append(interaction.Id.ToString(Inv)).Append('\t')
+                            .Append(B64(interaction.InteractionDefinition.GetType().FullName)).Append('\t').Append(interaction == sim.CurrentInteraction ? "running" : "queued").Append('\n');
+            }
+            foreach (GameObject obj in Sims3.Gameplay.Queries.GetObjects<GameObject>())
+            {
+                if (obj == null || obj is Sim || obj is Terrain || obj is Lot || obj.HasBeenDestroyed || obj.LotCurrent == null) continue;
+                Vector3 pos = obj.Position;
+                output.Append("O\t").Append(NativeObjectId(obj)).Append('\t').Append(B64(obj.GetResourceKey().ToString())).Append('\t').Append(obj.LotCurrent.LotId.ToString(Inv)).Append('\t')
+                    .Append(F(pos.x)).Append('\t').Append(F(pos.y)).Append('\t').Append(F(pos.z)).Append('\t').Append(obj.Charred ? "1" : "0").Append('\t').Append(obj.InInventory ? "1" : "0").Append('\n');
+                if (output.Length > 8 * 1024 * 1024) throw new InvalidOperationException("Native world snapshot too large");
+            }
+            return output.ToString();
+        }
+
+        private static string NativeSave(string id)
+        {
+            if (id.Length == 0 || id.Length > 80) throw new InvalidOperationException("Invalid save ID");
+            foreach (char ch in id) if (!(char.IsLetterOrDigit(ch) || ch == '_' || ch == '-')) throw new InvalidOperationException("Invalid save ID character");
+            if (Sims3.Gameplay.Gameflow.CurrentGameSpeed != Sims3.SimIFace.Gameflow.GameSpeed.Pause)
+                throw new InvalidOperationException("Pause the host before saving");
+            if (GameStates.HasTravelData || GameStates.MovingWorldName != null) throw new InvalidOperationException("Travel/moving saves not supported");
+            if (Responder.Instance == null || Responder.Instance.OptionsModel == null || !Responder.Instance.OptionsModel.CanSaveGame())
+                throw new InvalidOperationException("Native game cannot save in its current state");
+            string name = "Coop_" + id + ".sims3";
+            LoadSaveFileInfo info = LoadSaveManager.CreateLoadSaveFileInfo(name);
+            if (info == null) throw new InvalidOperationException("Native save info creation failed");
+            try
+            {
+                uint result = LoadSaveManager.SaveGame(info, false);
+                if (result != 0) throw new InvalidOperationException("Native save returned " + result.ToString(Inv));
+            }
+            finally { info.Dispose(); }
+            return name;
+        }
+    }
+}

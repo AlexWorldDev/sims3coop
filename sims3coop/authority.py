@@ -24,7 +24,7 @@ class Authority:
         from .server import identifier
         identifier(household)
         self.journal.reserve_household(player, household)
-        self.peers[player] = {"household": household, "ready": False, "revision": 0}
+        self.peers[player] = {"household": household, "ready": False, "revision": 0, "last_ack": 0}
         # Reconnection always starts paused until its fresh world is acknowledged.
         self.speed_votes[player] = 0
         if player == "one":
@@ -52,6 +52,9 @@ class Authority:
             text(capability, 64, "capability")
         if self.world and clean["epoch"] == self.world["epoch"] and clean["tick"] <= self.world["tick"]:
             raise ProtocolError("stale host world")
+        available = {h["id"] for h in clean["households"]}
+        if any(p["household"] not in available for p in self.peers.values()):
+            raise ProtocolError("reserved household absent from host world")
         changed = not self.world or self.world["epoch"] != clean["epoch"]
         if changed:
             self.journal.new_epoch(clean["epoch"])
@@ -61,9 +64,6 @@ class Authority:
                 self.speed_votes[vote] = 0
             if self.checkpoint and self.checkpoint["stage"] not in ("complete", "failed"):
                 self.checkpoint = {**self.checkpoint, "stage": "failed", "error": "host world changed"}
-        available = {h["id"] for h in clean["households"]}
-        if any(p["household"] not in available for p in self.peers.values()):
-            raise ProtocolError("reserved household absent from host world")
         self.world = clean
         self.capabilities = set(capabilities)
         self.revision += 1
@@ -77,14 +77,17 @@ class Authority:
         peer = self.peers[player]
         if revision < peer["revision"]:
             raise ProtocolError("mirror revision moved backwards")
-        peer["revision"], peer["ready"] = revision, True
+        peer["revision"], peer["ready"], peer["last_ack"] = revision, True, self.now()
         self.advance_checkpoint()
 
     def available(self):
         return bool(self.world and self.host_online and self.now() - self.last_host <= 5)
 
+    def mirrors_ready(self):
+        return bool(self.peers) and all(p["ready"] and self.now() - p["last_ack"] <= 5 for p in self.peers.values())
+
     def require_ready(self, player):
-        if player not in self.peers or not self.available() or not all(p["ready"] for p in self.peers.values()):
+        if player not in self.peers or not self.available() or not self.mirrors_ready():
             raise ProtocolError("session is waiting for host or mirror readiness")
         if self.checkpoint and self.checkpoint["stage"] not in ("complete", "failed"):
             raise ProtocolError("checkpoint barrier blocks gameplay commands")
@@ -103,14 +106,16 @@ class Authority:
         return self.journal.accept(player, request, epoch, clean)
 
     def dispatch(self):
-        if not self.available() or not all(p["ready"] for p in self.peers.values()):
+        if not self.available() or not self.mirrors_ready():
             return []
         commands = self.journal.pending(self.world["epoch"])
         # One game command in flight: shared targets and queues are serialized by the host.
         if commands:
             command = commands[0]
+            if command["player"] not in self.peers:
+                return []
             self.journal.dispatch(command["serial"])
-            return [self.journal.get(command["serial"])]
+            return [{**self.journal.get(command["serial"]), "household": self.peers[command["player"]]["household"]}]
         self.advance_checkpoint()
         return []
 
@@ -129,7 +134,7 @@ class Authority:
 
     def effective_speed(self):
         barrier = self.checkpoint and self.checkpoint["stage"] not in ("complete", "failed")
-        if barrier or not self.available() or not self.peers or not all(p["ready"] for p in self.peers.values()):
+        if barrier or not self.available() or not self.mirrors_ready():
             return 0
         # Either player may pause; acceleration requires both to request it.
         return min(self.speed_votes.values(), default=0)
@@ -142,7 +147,7 @@ class Authority:
         self.require_ready(player)
         if "save" not in self.capabilities:
             raise ProtocolError("host adapter does not support native saving")
-        self.checkpoint = {"id": request, "epoch": self.world["epoch"], "stage": "draining"}
+        self.checkpoint = {"id": request, "epoch": self.world["epoch"], "stage": "draining", "deadline": self.now() + 600}
         # Saves end paused. No surprise auto-resume after a timeout/reconnect.
         for vote in self.speed_votes:
             self.speed_votes[vote] = 0
@@ -151,6 +156,8 @@ class Authority:
 
     def advance_checkpoint(self):
         checkpoint = self.checkpoint
+        if checkpoint and checkpoint["stage"] not in ("complete", "failed") and self.now() > checkpoint["deadline"]:
+            checkpoint.update(stage="failed", error="checkpoint deadline exceeded; session remains paused")
         if not checkpoint or not self.world or checkpoint["stage"] in ("complete", "failed", "saving", "uploading"):
             return
         if checkpoint["stage"] == "draining":
@@ -162,7 +169,7 @@ class Authority:
             if self.revision < checkpoint["minimum_revision"] or self.world["clock"]["speed"] != 0:
                 return
             checkpoint.update(stage="mirroring", revision=self.revision)
-        if checkpoint["stage"] == "mirroring" and all(
+        if checkpoint["stage"] == "mirroring" and self.mirrors_ready() and all(
             p["ready"] and p["revision"] >= checkpoint["revision"] for p in self.peers.values()
         ):
             checkpoint["stage"] = "saving"
@@ -183,7 +190,7 @@ class Authority:
     def view(self, player, after=0):
         peer = self.peers[player]
         return {"type": "authority", "revision": self.revision,
-                "status": "ready" if self.available() and all(p["ready"] for p in self.peers.values()) else "waiting",
+                "status": "ready" if self.available() and self.mirrors_ready() else "waiting",
                 "world": copy.deepcopy(self.world), "household": peer["household"],
                 "speed": self.effective_speed(), "capabilities": sorted(self.capabilities),
                 "commands": self.dispatch() if player == "one" else [],

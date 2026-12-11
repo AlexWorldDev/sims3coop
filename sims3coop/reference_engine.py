@@ -14,7 +14,8 @@ from .world import validate_world
 class ReferenceEngine:
     capabilities = ["go_here", "interact", "cancel", "menu", "move_object", "delete_object", "save"]
 
-    def __init__(self, epoch="synthetic-world-1"):
+    def __init__(self, epoch="synthetic-world-1", save_root=None):
+        self.save_root = Path(save_root) if save_root is not None else None
         self.world = {"epoch": epoch, "tick": 0, "clock": {"ticks": 1000, "speed": 0},
             "households": [{"id": "101", "funds": 16000, "home_lot": "11"},
                            {"id": "202", "funds": 17000, "home_lot": "999"}],
@@ -91,12 +92,15 @@ class ReferenceEngine:
         self.outcomes[key] = copy.deepcopy(result)
         return result
 
-    def save(self, folder):
+    def save(self, request):
         if self.world["clock"]["speed"] != 0:
             raise ValueError("synthetic save requires a paused engine")
-        folder = Path(folder)
+        if self.save_root is None:
+            raise ValueError("synthetic save root not configured")
+        folder = self.save_root / ("Coop_" + request + ".sims3")
         folder.mkdir(parents=True, exist_ok=False)
         (folder / "SYNTHETIC_NOT_A_SIMS_SAVE.nhd").write_text(json.dumps(self.world), encoding="utf-8")
+        return folder
 
 
 class ReferenceMirror:

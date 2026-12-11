@@ -105,7 +105,8 @@ class AuthoritativeServer:
                     metadata = {k: barrier[k] for k in ("id", "epoch", "revision")}
                     self.store.begin(body["id"], body["size"], body["sha256"], metadata)
                 elif kind == "upload_chunk":
-                    if player != "one":
+                    barrier = self.authority.checkpoint
+                    if player != "one" or not barrier or barrier["stage"] != "uploading" or body.get("id") != barrier["id"]:
                         raise ProtocolError("only host uploads native saves")
                     try:
                         data = base64.b64decode(body["data"], validate=True)
@@ -113,7 +114,8 @@ class AuthoritativeServer:
                         raise ProtocolError("invalid save chunk") from exc
                     self.store.chunk(body["id"], body["offset"], data)
                 elif kind == "upload_end":
-                    if player != "one":
+                    barrier = self.authority.checkpoint
+                    if player != "one" or not barrier or barrier["stage"] != "uploading" or body.get("id") != barrier["id"]:
                         raise ProtocolError("only host commits native saves")
                     digest = self.store.commit(body["id"])
                     self.authority.checkpoint_committed(body["id"], digest)
@@ -135,6 +137,8 @@ class AuthoritativeServer:
                     cursor = body["serial"]
                     if type(cursor) is not int or cursor < after:
                         raise ProtocolError("invalid result cursor")
+                    if cursor == after:
+                        continue
                     # An accepted/dispatched row cannot be acknowledged away before its outcome.
                     rows = self.journal.results(player, after)
                     if not rows or cursor not in {r["serial"] for r in rows} or any(r["serial"] <= cursor and r["status"] in ("accepted", "dispatched") for r in rows):
@@ -163,7 +167,7 @@ class AuthoritativeServer:
             if player:
                 self.authority.detach(player)
                 self.players.pop(player, None)
-                if player == "one":
+                if player == "one" or (self.authority.checkpoint and self.authority.checkpoint["stage"] == "failed"):
                     self.store.abort()
             writer.close()
             try:

@@ -42,7 +42,7 @@ def manifest_args(parser):
 
 
 def parser():
-    p = argparse.ArgumentParser(description="Sims 3 Co-op 0.1 — experimental position/funds prototype")
+    p = argparse.ArgumentParser(description="Sims 3 Co-op 0.2 development — native gameplay validation pending")
     p.add_argument("--version", action="version", version=VERSION)
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("launcher", help="Open the Windows launcher")
@@ -67,6 +67,25 @@ def parser():
     build.add_argument("--game-bin", required=True)
     demo = sub.add_parser("demo", help="Exercise two synthetic households over real TCP; no game")
     demo.add_argument("--seconds", type=float, default=3)
+    sub.add_parser("authority-demo", help="Test interactions/objects/time/save over v2 using a synthetic engine")
+    new2 = sub.add_parser("create-authority", help="Create v2 server config plus separate private host/guest invitations")
+    manifest_args(new2)
+    new2.add_argument("--out", required=True, help="New directory for server.json, host.json and guest.json")
+    server2 = sub.add_parser("authority-server", help="Start a durable host-authoritative protocol v2 server")
+    server2.add_argument("--config", required=True)
+    server2.add_argument("--data", default="local/authority")
+    server2.add_argument("--bind", default="127.0.0.1")
+    server2.add_argument("--port", type=int, default=37464)
+    info = sub.add_parser("native-info", help="Inspect native backend capabilities and missing hooks in a running game")
+    info.add_argument("--pid", type=int, required=True)
+    host2 = sub.add_parser("authority-host", help="Attach experimental native host backend (guest native presentation is unfinished)")
+    manifest_args(host2)
+    host2.add_argument("--pid", type=int, required=True)
+    host2.add_argument("--saves", required=True)
+    host2.add_argument("--invite", required=True)
+    host2.add_argument("--host", default="127.0.0.1")
+    host2.add_argument("--port", type=int, default=37464)
+    host2.add_argument("--archives", default="local/host-archives")
     return p
 
 
@@ -113,6 +132,46 @@ def main(argv=None):
         elif args.command == "demo":
             from .demo import demo
             asyncio.run(demo(args.seconds))
+        elif args.command == "authority-demo":
+            from .authority_demo import demo
+            asyncio.run(demo())
+        elif args.command == "create-authority":
+            from .session_v2 import create_session
+            manifest = make_manifest(args.save, args.game_version, check_inventory(args.inventory))
+            create_session(manifest, args.out)
+            print("Created server.json and host.json for the host, guest.json for the other player.")
+            print("Never share server.json or host.json with the guest.")
+        elif args.command == "authority-server":
+            from .authoritative_net import AuthoritativeServer
+            config = json.loads(Path(args.config).read_text(encoding="utf-8"))
+            if config.get("protocol") != 2 or set(config.get("keys", {})) != {"one", "two"}:
+                raise ValueError("Protocol v2 server configuration required")
+            asyncio.run(AuthoritativeServer(config, args.data).run(args.bind, args.port))
+        elif args.command in ("native-info", "authority-host"):
+            from .native import NativeHost, NativeRPC
+            from .windows import GameMemory
+            memory = GameMemory(args.pid)
+            try:
+                memory.locate()
+                if args.command == "native-info":
+                    print(asyncio.run(NativeRPC(memory).call("info")))
+                else:
+                    from .authoritative_client import AuthoritativeClient, run_host
+                    invite = json.loads(Path(args.invite).read_text(encoding="utf-8"))
+                    manifest = make_manifest(args.save, args.game_version, check_inventory(args.inventory))
+                    if {**manifest, "protocol": 2} != invite["manifest"] or invite.get("player") != "one":
+                        raise ValueError("Host invitation, baseline save and installed content must match")
+                    async def host():
+                        engine = NativeHost(memory, args.saves)
+                        print("Native backend:", await engine.initialize(), flush=True)
+                        client = await AuthoritativeClient.open(args.host, args.port, invite, engine.rpc.household)
+                        try:
+                            await run_host(client, engine, args.archives)
+                        finally:
+                            await client.close()
+                    asyncio.run(host())
+            finally:
+                memory.close()
         return 0
     except KeyboardInterrupt:
         print("Stopped.")

@@ -12,6 +12,15 @@ namespace Sims3.SimIFace
         public float x, y, z;
         public Vector3(float a, float b, float c) { x = a; y = b; z = c; }
     }
+    public struct ObjectGuid { public ulong Value; }
+    public struct ResourceKey { public override string ToString() { return "SYNTHETIC_RESOURCE"; } }
+    public static class Gameflow { public enum GameSpeed { Pause, Normal, Double, Triple } }
+    public class LoadSaveFileInfo : IDisposable { public string ID; public void Dispose() { } }
+    public static class LoadSaveManager
+    {
+        public static LoadSaveFileInfo CreateLoadSaveFileInfo(string name) { return new LoadSaveFileInfo { ID = name }; }
+        public static uint SaveGame(LoadSaveFileInfo info, bool travel) { return 0; }
+    }
     public static class World { public static event EventHandler OnWorldLoadFinishedEventHandler; }
     public static class StopWatch { public enum TickStyles { Seconds } }
     public static class Simulator
@@ -22,6 +31,7 @@ namespace Sims3.SimIFace
 }
 namespace Sims3.Gameplay.Utilities
 {
+    public static class SimClock { public static long CurrentTicks = 1000; }
     public delegate void Function();
     public class OneShotFunctionTask
     {
@@ -49,9 +59,25 @@ namespace Sims3.Gameplay.Core
         public ulong HouseholdId;
         public int FamilyFunds;
         public string Name;
+        public Lot LotHome;
         public void ModifyFamilyFunds(int delta) { FamilyFunds += delta; }
     }
-    public class Lot { public ulong LotId; }
+    public class Lot : Sims3.Gameplay.Abstracts.GameObject { public ulong LotId; }
+    public class Terrain : Sims3.Gameplay.Abstracts.GameObject
+    {
+        public static Terrain Singleton = new Terrain();
+        public class GoHere : Sims3.Gameplay.Interactions.InteractionInstance
+        {
+            public static Sims3.Gameplay.Interactions.InteractionDefinition GetSingleton(Sims3.Gameplay.Actors.Sim sim, Sims3.SimIFace.Vector3 pos)
+            { return new RouteDefinition(); }
+            public void SetDestination(Sims3.SimIFace.Vector3 pos, bool flag) { }
+        }
+        public class RouteDefinition : Sims3.Gameplay.Interactions.InteractionDefinition
+        {
+            public override Sims3.Gameplay.Interactions.InteractionInstance CreateInstance(Sims3.Gameplay.Abstracts.GameObject target, Sims3.Gameplay.Actors.Sim actor, Sims3.Gameplay.Autonomy.InteractionPriority priority, bool a, bool b)
+            { return new GoHere { Id = Next(), InteractionDefinition = this }; }
+        }
+    }
     public static class LotManager { public static List<Sims3.Gameplay.Actors.Sim> Actors = new List<Sims3.Gameplay.Actors.Sim>(); }
 }
 namespace Sims3.Gameplay.Actors
@@ -62,16 +88,77 @@ namespace Sims3.Gameplay.Actors
         public void IncrementAutonomyDisabled() { Disabled++; }
         public void DecrementAutonomyDisabled() { Disabled--; }
     }
-    public class QueueDouble { public void CancelAllInteractions() { } }
-    public class Sim
+    public class QueueDouble
+    {
+        public List<Sims3.Gameplay.Interactions.InteractionInstance> InteractionList = new List<Sims3.Gameplay.Interactions.InteractionInstance>();
+        public void CancelAllInteractions() { InteractionList.Clear(); }
+        public bool Add(Sims3.Gameplay.Interactions.InteractionInstance interaction) { InteractionList.Add(interaction); return true; }
+        public void CancelInteraction(Sims3.Gameplay.Interactions.InteractionInstance interaction, bool flag) { InteractionList.Remove(interaction); }
+    }
+    public class MotivesDouble { public float GetValue(Sims3.Gameplay.ActorSystems.CommodityKind kind) { return 20; } }
+    public class Sim : Sims3.Gameplay.Abstracts.GameObject
     {
         public Sims3.Gameplay.CAS.SimDescription SimDescription;
         public Sims3.Gameplay.Core.Household Household;
-        public Sims3.Gameplay.Core.Lot LotCurrent;
-        public Sims3.SimIFace.Vector3 Position;
+        public Sims3.Gameplay.Interactions.InteractionInstance CurrentInteraction;
+        public MotivesDouble Motives = new MotivesDouble();
         public AutonomyDouble Autonomy = new AutonomyDouble();
         public QueueDouble InteractionQueue = new QueueDouble();
+    }
+}
+
+namespace Sims3.Gameplay.Abstracts
+{
+    public class GameObject
+    {
+        public Sims3.SimIFace.ObjectGuid ObjectId;
+        public Sims3.SimIFace.Vector3 Position;
+        public Sims3.Gameplay.Core.Lot LotCurrent;
+        public bool HasBeenDestroyed, Charred, InInventory;
         public void SetPosition(Sims3.SimIFace.Vector3 position) { Position = position; }
+        public Sims3.SimIFace.ResourceKey GetResourceKey() { return new Sims3.SimIFace.ResourceKey(); }
+        public List<Sims3.Gameplay.Interactions.InteractionObjectPair> GetAllInteractionsForActor(Sims3.Gameplay.Actors.Sim actor)
+        { return new List<Sims3.Gameplay.Interactions.InteractionObjectPair>(); }
+        public List<Sims3.Gameplay.Interactions.InteractionObjectPair> GetAllInventoryInteractionsForActor(Sims3.Gameplay.Actors.Sim actor)
+        { return GetAllInteractionsForActor(actor); }
+    }
+}
+namespace Sims3.Gameplay.Autonomy
+{
+    public enum InteractionPriorityLevel { UserDirected }
+    public class InteractionPriority { public InteractionPriority(InteractionPriorityLevel level) { } }
+}
+namespace Sims3.Gameplay.ActorSystems { public enum CommodityKind { Hunger, Energy, Bladder, Social, Hygiene, Fun } }
+namespace Sims3.Gameplay.Interactions
+{
+    public class InteractionInstance { public ulong Id; public InteractionDefinition InteractionDefinition; }
+    public class InteractionObjectPair { public InteractionDefinition InteractionDefinition; }
+    public class InteractionDefinition
+    {
+        private static ulong sNext;
+        protected static ulong Next() { return ++sNext; }
+        public virtual InteractionInstance CreateInstance(Sims3.Gameplay.Abstracts.GameObject target, Sims3.Gameplay.Actors.Sim actor, Sims3.Gameplay.Autonomy.InteractionPriority priority, bool a, bool b)
+        { return new InteractionInstance { Id = Next(), InteractionDefinition = this }; }
+    }
+}
+namespace Sims3.Gameplay
+{
+    public static class Gameflow
+    {
+        public enum SetGameSpeedContext { GameStates }
+        public static Sims3.SimIFace.Gameflow.GameSpeed CurrentGameSpeed;
+        public static void SetGameSpeed(Sims3.SimIFace.Gameflow.GameSpeed speed, SetGameSpeedContext context) { CurrentGameSpeed = speed; }
+    }
+    public static class GameStates { public static bool HasTravelData; public static string MovingWorldName; }
+    public static class Queries { public static T[] GetObjects<T>() { return new T[0]; } }
+}
+namespace Sims3.UI
+{
+    public class OptionsDouble { public bool CanSaveGame() { return true; } }
+    public class Responder
+    {
+        public static Responder Instance = new Responder();
+        public OptionsDouble OptionsModel = new OptionsDouble();
     }
 }
 

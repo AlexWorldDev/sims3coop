@@ -14,14 +14,14 @@ ROOT = Path(__file__).resolve().parents[1]
 class Launcher:
     def __init__(self, root):
         self.root, self.jobs, self.messages = root, {}, queue.Queue()
-        root.title("Sims 3 Co-op — экспериментальный прототип 0.1")
+        root.title("Sims 3 Co-op — разработка 0.2")
         root.geometry("920x750")
         root.minsize(800, 700)
         root.protocol("WM_DELETE_WINDOW", self.close)
         box = ttk.Frame(root, padding=18)
         box.pack(fill="both", expand=True)
         ttk.Label(box, text="The Sims 3 · Вместе в одном городе", font=("Segoe UI", 18, "bold")).pack(anchor="w")
-        ttk.Label(box, text="Версия 0.1: положение симов и деньги разных семей. Полный игровой процесс ещё не синхронизируется.",
+        ttk.Label(box, text="Разработка 0.2: новая симуляция у хоста. Полная совместная игра в Sims 3 ещё не готова; ниже — старый прототип подключения.",
                   wraplength=850).pack(anchor="w", pady=(6, 14))
         form = ttk.Frame(box)
         form.pack(fill="x")
@@ -48,7 +48,7 @@ class Launcher:
         actions = ttk.Frame(box)
         actions.pack(fill="x", pady=(14, 6))
         for label, callback in (("1. Собрать мод", self.build), ("2. Опись контента", self.make_inventory),
-                                ("3. Приглашение", self.create), ("Проверить сеть без игры", self.demo)):
+                                ("3. Приглашение", self.create), ("Демонстрация 0.2 без игры", self.demo)):
             ttk.Button(actions, text=label, command=callback).pack(side="left", padx=(0, 8))
         controls = ttk.Frame(box)
         controls.pack(fill="x", pady=6)
@@ -129,7 +129,7 @@ class Launcher:
                                                      "--host", self.value("host"), "--pid", str(int(self.value("pid"))), "--player", self.player.get()]))
 
     def demo(self):
-        self.safely(lambda: self.start("демонстрация", ["demo"]))
+        self.safely(lambda: self.start("демонстрация 0.2", ["authority-demo"]))
 
     def poll(self):
         while True:

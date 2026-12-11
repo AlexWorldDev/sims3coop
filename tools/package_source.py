@@ -3,12 +3,12 @@ from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ["README.md", "LICENSE", "pyproject.toml", ".gitignore", "Start-Coop.cmd", "Test-Network.cmd"]
-FOLDERS = ["sims3coop", "mod", "tests", "third_party", "tools"]
+FILES = ["README.md", "LICENSE", "pyproject.toml", ".gitignore", ".gitattributes", "Start-Coop.cmd", "Test-Network.cmd"]
+FOLDERS = ["sims3coop", "mod", "tests", "third_party", "tools", "docs", ".github"]
 
 
 def main():
-    target = ROOT / "release/Sims3Coop-0.1-source.zip"
+    target = ROOT / "release/Sims3Coop-0.2-source.zip"
     target.parent.mkdir(exist_ok=True)
     paths = [ROOT / name for name in FILES]
     for folder in FOLDERS:

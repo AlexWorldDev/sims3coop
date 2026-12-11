@@ -41,7 +41,7 @@ def parse_state(text):
     fields = text.split("|")
     if len(fields) == 2 and fields[0] == "ERROR":
         raise ValueError("Game mod: " + fields[1])
-    if len(fields) != 8 or fields[0] != "STATE":
+    if len(fields) not in (8, 9) or fields[0] != "STATE":
         raise ValueError("Invalid game mailbox state")
     sims = []
     if fields[6]:
@@ -50,7 +50,7 @@ def parse_state(text):
             sims.append({"id": sid, "lot": lot, "position": [float(x), float(y), float(z)]})
     return {"epoch": fields[1], "tick": int(fields[2]), "household": fields[3],
             "funds": int(fields[4]), "name": fields[5], "sims": sims,
-            "missing": int(fields[7])}
+            "missing": int(fields[7]), "native_reply": fields[8] if len(fields) == 9 else None}
 
 
 def format_apply(epoch, own_household, world):

@@ -23,7 +23,7 @@ namespace Sims3Coop
         }
     }
 
-    public static class Coop
+    public static partial class Coop
     {
         private const int Slot = 16384;
         private const int Outbound = 64;
@@ -45,6 +45,7 @@ namespace Sims3Coop
             PutInt(32, 1);
             PutInt(36, Mailbox.Length);
             sEpoch = DateTime.UtcNow.Ticks;
+            ResetNative();
             Buffer.BlockCopy(BitConverter.GetBytes(sEpoch), 0, Mailbox, 48, 8);
             sTick = sOutSeq = sInSeq = sMissing = 0;
             sLastCommand = DateTime.MinValue;
@@ -72,6 +73,7 @@ namespace Sims3Coop
                     Household own = Household.ActiveHousehold;
                     if (own == null) { Release(); Publish("ERROR|Load an active household"); return; }
                     ApplyIncoming(own);
+                    NativeWatchdog();
                     if ((DateTime.UtcNow - sLastCommand).TotalSeconds > 3) Release();
                     Publish(Capture(own));
                 }
@@ -122,7 +124,8 @@ namespace Sims3Coop
             }
             return "STATE|" + sEpoch.ToString(Inv) + "|" + sTick.ToString(Inv) + "|" +
                 own.HouseholdId.ToString(Inv) + "|" + own.FamilyFunds.ToString(Inv) + "|" +
-                Clean(own.Name) + "|" + sims.ToString() + "|" + sMissing.ToString(Inv);
+                Clean(own.Name) + "|" + sims.ToString() + "|" + sMissing.ToString(Inv) +
+                (sNativeReply == null ? "" : "|" + Convert.ToBase64String(Encoding.UTF8.GetBytes(sNativeReply)));
         }
 
         private sealed class Target
@@ -149,6 +152,12 @@ namespace Sims3Coop
             Buffer.BlockCopy(Mailbox, Inbound + 8, copy, 0, length);
             if (seq != BitConverter.ToInt32(Mailbox, Inbound) || length != BitConverter.ToInt32(Mailbox, Inbound + 4)) return;
             string[] fields = Encoding.UTF8.GetString(copy).Split('|');
+            if (fields.Length > 0 && fields[0] == "NATIVE")
+            {
+                sInSeq = seq;
+                HandleNative(fields);
+                return;
+            }
             if (fields.Length != 6 || fields[0] != "APPLY") throw new InvalidOperationException("Invalid bridge command");
             if (fields[1] != sEpoch.ToString(Inv) || fields[2] != own.HouseholdId.ToString(Inv))
             { Release(); return; }

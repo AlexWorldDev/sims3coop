@@ -1,0 +1,228 @@
+"""Protocol v2 client with reliable intents, host execution and save transfer."""
+import asyncio
+import base64
+import inspect
+from pathlib import Path
+import secrets
+
+from .checkpoints import make_archive
+from .client import connect
+from .protocol import ProtocolError
+from .transfer import receive_message, send_message
+
+
+async def resolve(value):
+    return await value if inspect.isawaitable(value) else value
+
+
+class AuthoritativeClient:
+    def __init__(self, channel):
+        self.channel = channel
+        self.lock = asyncio.Lock()
+        self.latest = None
+        self.changed = asyncio.Event()
+        self.requests, self.downloads = {}, {}
+        self.rejections = {}
+        self.error = None
+        self.result_cursor = 0
+        self.receiver = asyncio.create_task(self.receive())
+
+    @classmethod
+    async def open(cls, host, port, invitation, household):
+        if invitation["manifest"].get("protocol") != 2 or invitation.get("player") not in ("one", "two"):
+            raise ValueError("a player-specific protocol v2 invitation is required")
+        channel = await connect(host, port, invitation, invitation["player"], household, invitation["manifest"], protocol=2)
+        return cls(channel)
+
+    async def send(self, body):
+        self.check()
+        async with self.lock:
+            await send_message(self.channel, body)
+
+    def check(self):
+        if self.error:
+            raise self.error
+
+    async def receive(self):
+        try:
+            while True:
+                body = await receive_message(self.channel)
+                kind = body.get("type")
+                if kind == "error":
+                    raise ProtocolError(body["message"])
+                if kind == "authority":
+                    self.latest = body
+                    for outcome in body["results"]:
+                        future = self.requests.get(outcome["request"])
+                        if future and not future.done() and outcome["status"] in ("completed", "failed", "uncertain"):
+                            future.set_result(outcome)
+                    cursor = self.result_cursor
+                    for outcome in body["results"]:
+                        if outcome["status"] not in ("completed", "failed", "uncertain"):
+                            break
+                        cursor = outcome["serial"]
+                    if cursor > self.result_cursor:
+                        await self.send({"type": "results_ack", "serial": cursor})
+                        self.result_cursor = cursor
+                    self.changed.set()
+                elif kind == "rejected":
+                    self.rejections[body.get("request")] = body["message"]
+                    future = self.requests.get(body.get("request"))
+                    if future and not future.done():
+                        future.set_exception(ProtocolError(body["message"]))
+                    self.changed.set()
+                elif kind == "download_chunk":
+                    future = self.downloads.get((body["id"], body["offset"]))
+                    if future and not future.done():
+                        future.set_result(body)
+                elif kind == "accepted":
+                    outcome = body["command"]
+                    future = self.requests.get(outcome["request"])
+                    if future and not future.done() and outcome["status"] in ("completed", "failed", "uncertain"):
+                        future.set_result(outcome)
+                else:
+                    raise ProtocolError("unexpected authoritative response")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.error = exc
+            for future in [*self.requests.values(), *self.downloads.values()]:
+                if not future.done():
+                    future.set_exception(exc)
+            self.changed.set()
+
+    async def wait_world(self, predicate=lambda view: bool(view.get("world")), timeout=10):
+        async def wait():
+            while True:
+                self.check()
+                self.changed.clear()
+                if self.latest and predicate(self.latest):
+                    return self.latest
+                await self.changed.wait()
+        return await asyncio.wait_for(wait(), timeout)
+
+    async def applied(self, view):
+        await self.send({"type": "applied", "epoch": view["world"]["epoch"], "revision": view["revision"]})
+
+    async def intent(self, action, request=None, timeout=15):
+        view = await self.wait_world(lambda v: v["status"] == "ready")
+        request = request or secrets.token_hex(16)
+        if request in self.requests:
+            raise ValueError("intent already pending on this client")
+        future = self.requests[request] = asyncio.get_running_loop().create_future()
+        try:
+            await self.send({"type": "intent", "request": request, "epoch": view["world"]["epoch"], "action": action})
+            return await asyncio.wait_for(future, timeout)
+        finally:
+            self.requests.pop(request, None)
+
+    async def vote_speed(self, speed):
+        await self.send({"type": "speed", "speed": speed})
+
+    async def checkpoint(self, request=None, timeout=300):
+        request = request or secrets.token_hex(16)
+        await self.send({"type": "checkpoint", "request": request})
+        view = await self.wait_world(lambda v: request in self.rejections or (bool(v.get("checkpoint")) and v["checkpoint"]["id"] == request and
+                                     v["checkpoint"]["stage"] in ("complete", "failed")), timeout)
+        if request in self.rejections:
+            raise ProtocolError(self.rejections.pop(request))
+        if view["checkpoint"]["stage"] == "failed":
+            raise ProtocolError(view["checkpoint"].get("error", "checkpoint failed"))
+        return view["checkpoint"]
+
+    async def upload(self, cid, archive, info):
+        await self.send({"type": "upload_begin", "id": cid, "size": info["size"], "sha256": info["sha256"]})
+        with Path(archive).open("rb") as stream:
+            offset = 0
+            while data := stream.read(24576):
+                await self.send({"type": "upload_chunk", "id": cid, "offset": offset,
+                                 "data": base64.b64encode(data).decode("ascii")})
+                offset += len(data)
+        await self.send({"type": "upload_end", "id": cid})
+
+    async def download(self, cid, target):
+        target = Path(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        offset, size, digest = 0, None, None
+        with target.open("xb") as output:
+            while size is None or offset < size:
+                key = (cid, offset)
+                future = self.downloads[key] = asyncio.get_running_loop().create_future()
+                try:
+                    await self.send({"type": "download", "id": cid, "offset": offset})
+                    chunk = await asyncio.wait_for(future, 15)
+                finally:
+                    self.downloads.pop(key, None)
+                data = base64.b64decode(chunk["data"], validate=True)
+                if not data or chunk["offset"] != offset or (size is not None and (size != chunk["size"] or digest != chunk["sha256"])):
+                    raise ProtocolError("invalid checkpoint download")
+                size, digest = chunk["size"], chunk["sha256"]
+                if not 0 < size <= 2 * 1024**3 or offset + len(data) > size:
+                    raise ProtocolError("checkpoint download exceeds size bound")
+                output.write(data)
+                offset += len(data)
+        from .checkpoints import digest_file, verify_archive
+        if await asyncio.to_thread(digest_file, target) != digest:
+            raise ProtocolError("downloaded checkpoint hash mismatch")
+        await asyncio.to_thread(verify_archive, target)
+        return digest
+
+    async def close(self):
+        self.receiver.cancel()
+        await asyncio.gather(self.receiver, return_exceptions=True)
+        self.channel.writer.close()
+        await self.channel.writer.wait_closed()
+
+
+async def run_host(client, engine, folder):
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    speed = None
+    saved = set()
+    try:
+        while True:
+            client.check()
+            view = client.latest
+            target_speed = view["speed"] if view else 0
+            if target_speed != speed:
+                await resolve(engine.speed(target_speed))
+                speed = target_speed
+            if view:
+                if view.get("world"):
+                    await client.applied(view)
+                for command in view["commands"]:
+                    result = await resolve(engine.execute(command))
+                    await client.send({"type": "outcome", "serial": command["serial"], "epoch": command["epoch"], **result})
+                barrier = view.get("checkpoint")
+                if barrier and barrier["stage"] == "saving" and barrier["id"] not in saved:
+                    saved.add(barrier["id"])
+                    try:
+                        native_folder = await resolve(engine.save(barrier["id"]))
+                        metadata = {k: barrier[k] for k in ("id", "epoch", "revision")}
+                        path = folder / (barrier["id"] + ".zip")
+                        info = await asyncio.to_thread(make_archive, native_folder, path, metadata)
+                    except (ValueError, OSError, ProtocolError, TimeoutError) as exc:
+                        await client.send({"type": "saved", "request": barrier["id"], "epoch": barrier["epoch"], "error": str(exc)[:1024]})
+                    else:
+                        await client.send({"type": "saved", "request": barrier["id"], "epoch": barrier["epoch"]})
+                        await client.upload(barrier["id"], path, info)
+            if hasattr(engine, "step"):
+                await resolve(engine.step())
+            world = await resolve(engine.capture())
+            if world["clock"]["speed"] != target_speed:
+                speed = None
+            await client.send({"type": "host_world", "world": world, "capabilities": engine.capabilities})
+            await asyncio.sleep(0.25)
+    finally:
+        # A lost connection leaves the authoritative engine paused.
+        await resolve(engine.speed(0))
+
+
+async def run_mirror(client, mirror):
+    last = -1
+    while True:
+        view = await client.wait_world(lambda v: v["revision"] != last and bool(v["world"]))
+        await resolve(mirror.apply(view["world"], view["revision"]))
+        # Native implementations may only acknowledge once ALL required fields applied.
+        await client.applied(view)
+        last = view["revision"]

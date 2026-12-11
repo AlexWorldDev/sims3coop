@@ -39,7 +39,7 @@ def build(game_bin):
     command = [str(compiler), "/nologo", "/noconfig", "/nostdlib+", "/target:library",
                "/platform:x86", "/optimize+", f"/out:{output_dll}"]
     command += [f"/reference:{p}" for p in extracted]
-    command += [str(ROOT / "mod/CoopMod.cs")]
+    command += [str(p) for p in sorted((ROOT / "mod").glob("*.cs"))]
     subprocess.run(command, check=True)
     tuning = b'<?xml version="1.0" encoding="utf-8"?><base><Current_Tuning><kInstantiator value="True" /></Current_Tuning></base>'
     writer = PackageWriter()
