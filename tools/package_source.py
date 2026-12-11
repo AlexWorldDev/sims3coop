@@ -3,7 +3,7 @@ from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ["README.md", "LICENSE", "pyproject.toml", ".gitignore", ".gitattributes", "Start-Coop.cmd", "Test-Network.cmd"]
+FILES = ["README.md", "LICENSE", "pyproject.toml", "global.json", ".gitignore", ".gitattributes", "Start-Coop.cmd", "Test-Network.cmd"]
 FOLDERS = ["sims3coop", "mod", "tests", "third_party", "tools", "docs", ".github"]
 
 

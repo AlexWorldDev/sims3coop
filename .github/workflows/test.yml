@@ -5,6 +5,7 @@ permissions:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
@@ -17,7 +18,7 @@ jobs:
         with:
           dotnet-version: '6.0.x'
       - name: Build engine patcher and contract proxy generator
-        run: dotnet build tools/EnginePatcher/EnginePatcher.csproj -c Release --locked-mode --nologo
+        run: dotnet build tools/EnginePatcher/EnginePatcher.csproj -c Release -p:RestoreLockedMode=true --nologo
       - name: Unit, TCP, checkpoint and native-contract tests
         run: python -m unittest discover -s tests -v
       - name: Host-authoritative protocol demonstration
