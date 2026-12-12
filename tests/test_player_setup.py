@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from sims3coop.cli import controlled_connection, inventory, main, parser, verify_player
 from sims3coop.kit import ENGINE, PATCHER, SCRIPT, digest, install_kit
-from sims3coop.launcher import select_pid
+from sims3coop.launcher import Launcher, select_pid
 
 
 class PlayerSetupTests(unittest.TestCase):
@@ -82,3 +82,38 @@ class PlayerSetupTests(unittest.TestCase):
                 cleaned.append(True)
         asyncio.run(controlled_connection(connection, Pipe()))
         self.assertEqual(cleaned, [True])
+
+    def test_launcher_button_uses_the_text_pipe_of_the_connected_player(self):
+        import io
+        from unittest.mock import Mock
+        ui = Launcher.__new__(Launcher)
+        ui.player = Mock()
+        ui.player.get.return_value = ui.connected_role = "one"
+        ui.status = Mock()
+        process = Mock(stdin=io.StringIO())
+        process.poll.return_value = None
+        ui.jobs = {"подключение": process}
+        ui.checkpoint()
+        self.assertEqual(process.stdin.getvalue(), "S")
+        ui.stop()
+        self.assertTrue(process.stdin.closed)
+        process.terminate.assert_not_called()
+
+    def test_launcher_requests_one_save_while_button_is_busy(self):
+        import threading
+        done = threading.Event()
+        saved = []
+        class Pipe:
+            requests = 0
+            def read(self, size):
+                self.requests += 1
+                if self.requests <= 2:
+                    return b"S"
+                done.wait(3)
+                return b""
+        async def save():
+            saved.append("requested")
+            await asyncio.sleep(0.05)
+            done.set()
+        asyncio.run(controlled_connection(lambda: asyncio.sleep(5), Pipe(), save))
+        self.assertEqual(saved, ["requested"])

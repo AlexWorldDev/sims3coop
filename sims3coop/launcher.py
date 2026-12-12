@@ -80,9 +80,11 @@ class Launcher:
             ttk.Button(actions, text=label, command=callback).pack(side="left", padx=(0, 8))
         controls = ttk.Frame(box)
         controls.pack(fill="x", pady=6)
+        self.save_label = tk.StringVar(value="Сохранить город")
         for label, callback in (("Запустить сервер", self.server), ("Проверить связь", self.probe), ("Подключить игру", self.join),
                                 ("Остановить всё", self.stop), ("Инструкция", self.open_readme)):
             ttk.Button(controls, text=label, command=callback).pack(side="left", padx=(0, 8))
+        ttk.Button(controls, textvariable=self.save_label, command=self.checkpoint).pack(side="left")
         ttk.Label(box, text="one — хост с host.json, two — гость с guest.json. Оба пакета нужны на двух ПК. Для связи используйте TCP 37464 в локальной сети или VPN.",
                   wraplength=850).pack(anchor="w", pady=(8, 8))
         self.status = tk.StringVar(value="Игра ещё не проверена. Начните с инструкции или сетевой демонстрации.")
@@ -103,6 +105,7 @@ class Launcher:
         return value
 
     def role_changed(self, event=None):
+        self.save_label.set("Сохранить город" if self.player.get() == "one" else "Скачать копию")
         invitation = Path(self.values["invite"].get())
         if invitation.name in ("host.json", "guest.json"):
             self.values["invite"].set(str(invitation.with_name("host.json" if self.player.get() == "one" else "guest.json")))
@@ -211,7 +214,20 @@ class Launcher:
             if self.player.get() == "one":
                 args += ["--saves", self.value("saves")]
             self.start("подключение", args)
+            self.connected_role = self.player.get()
         self.safely(connect)
+
+    def checkpoint(self):
+        def request():
+            process = self.jobs.get("подключение")
+            if not process or process.poll() is not None or not process.stdin or process.stdin.closed:
+                raise ValueError("Сначала подключите игру")
+            if self.connected_role != self.player.get():
+                raise ValueError("Верните роль подключённого игрока")
+            process.stdin.write("S")
+            process.stdin.flush()
+            self.status.set("Запрос отправлен. Дождитесь сообщения о завершении.")
+        self.safely(request)
 
     def demo(self):
         self.safely(lambda: self.start("демонстрация протокола", ["authority-demo"]))

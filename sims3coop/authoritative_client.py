@@ -6,8 +6,10 @@ import logging
 from pathlib import Path
 import secrets
 import time
+import tempfile
 
-from .checkpoints import make_archive
+from .checkpoints import make_archive, restore_archive, verify_archive
+from .world import REQUEST
 from .client import connect
 from .protocol import ProtocolError, SessionBusy
 from .transfer import receive_message, send_message
@@ -198,6 +200,30 @@ class AuthoritativeClient:
             raise ProtocolError("downloaded checkpoint hash mismatch")
         await asyncio.to_thread(verify_archive, target)
         return digest
+
+    async def recover_copy(self, directory):
+        """Recover the last committed save outside of the running game."""
+        state = self.latest or {}
+        checkpoint = state.get("checkpoint") or {}
+        cid = checkpoint.get("id")
+        if (checkpoint.get("stage") != "complete" or not isinstance(cid, str)
+                or not REQUEST.fullmatch(cid) or checkpoint.get("epoch") != (state.get("world") or {}).get("epoch")):
+            raise ProtocolError("Нет готового сохранения для текущего города")
+        folder = Path(directory)
+        destination = folder / ("Coop_" + cid + ".sims3")
+        if destination.exists():
+            raise FileExistsError("Копия уже существует. Перезапись запрещена.")
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=folder) as temp:
+            archive = Path(temp) / "download.zip"
+            digest = await self.download(cid, archive)
+            if digest != checkpoint["sha256"]:
+                raise ProtocolError("Сохранение не совпадает с подтверждённой копией")
+            manifest = await asyncio.to_thread(verify_archive, archive)
+            if manifest["metadata"] != {key: checkpoint[key] for key in ("id", "epoch", "revision")}:
+                raise ProtocolError("Неверная версия сохранения")
+            await asyncio.to_thread(restore_archive, archive, destination, digest)
+        return destination
 
     async def close(self):
         self.receiver.cancel()

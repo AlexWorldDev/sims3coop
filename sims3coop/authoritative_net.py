@@ -74,7 +74,15 @@ class AuthoritativeServer:
                         view["reuse_world"] = True
                     await send_message(channel, view)
                     sent_revision = view["revision"]
-                    await asyncio.sleep(0.25)
+                    # Keep the world cadence independent from file transfer.
+                    # A queued save chunk should not wait a full world tick.
+                    deadline = time.monotonic() + 0.25
+                    while (remaining := deadline - time.monotonic()) > 0:
+                        try:
+                            reply = await asyncio.wait_for(replies.get(), remaining)
+                        except TimeoutError:
+                            break
+                        await send_message(channel, reply)
 
             sender = asyncio.create_task(updates())
             last_host_frame = 0

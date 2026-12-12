@@ -59,14 +59,27 @@ def verify_player(args):
     return invite
 
 
-async def controlled_connection(connect, reader):
+async def controlled_connection(connect, reader, on_save=None):
     """Run normal pause/role cleanup when the launcher closes its pipe."""
     import threading
     loop = asyncio.get_running_loop()
     task = asyncio.create_task(connect())
+    active = None
+    async def perform():
+        try:
+            await on_save()
+        except Exception as exc:
+            logging.error("Сохранение не завершено. %s", exc)
+    def request_save():
+        nonlocal active
+        if active and not active.done():
+            logging.warning("Сохранение уже выполняется")
+        elif not task.done() and on_save:
+            active = asyncio.create_task(perform())
     def wait_for_stop():
         try:
-            reader.read(1)
+            while reader.read(1) == b"S":
+                loop.call_soon_threadsafe(request_save)
         finally:
             if not loop.is_closed():
                 loop.call_soon_threadsafe(task.cancel)
@@ -75,6 +88,10 @@ async def controlled_connection(connect, reader):
         await task
     except asyncio.CancelledError:
         pass
+    finally:
+        if active:
+            active.cancel()
+            await asyncio.gather(active, return_exceptions=True)
 
 
 def manifest_args(parser):
@@ -248,7 +265,22 @@ def main(argv=None):
                     print(asyncio.run(NativeRPC(memory).call("info")))
                 else:
                     from .authoritative_client import AuthoritativeClient, run_host, run_native_guest
+                    client = None
+                    async def save_or_copy():
+                        if client is None or not client.latest or client.latest.get("players") != 2:
+                            raise ValueError("Дождитесь подключения обоих игроков")
+                        if args.command == "authority-join":
+                            path = await client.recover_copy(Path("local/recovered") / invite["session"])
+                            print("Проверенная копия сохранения в", path.resolve(), flush=True)
+                        else:
+                            import secrets
+                            from .authoritative_client import gameplay_ready
+                            if not gameplay_ready(client.latest):
+                                raise ValueError("Дождитесь окончания синхронизации")
+                            checkpoint = await client.checkpoint(secrets.token_hex(8), timeout=620)
+                            print("Общее сохранение готово", "Coop_" + checkpoint["id"] + ".sims3", flush=True)
                     async def host():
+                        nonlocal client
                         if args.command == "authority-join":
                             from .presentation import NativeGuest
                             mirror = NativeGuest(memory)
@@ -271,7 +303,7 @@ def main(argv=None):
                                 await engine.rpc.call("role", ["off"], timeout=3)
                             except (OSError, ValueError, TimeoutError):
                                 logging.warning("Host bridge unavailable. Reload the save before playing offline.")
-                    asyncio.run(controlled_connection(host, sys.stdin.buffer.raw) if args.launcher_pipe else host())
+                    asyncio.run(controlled_connection(host, sys.stdin.buffer.raw, save_or_copy) if args.launcher_pipe else host())
             finally:
                 memory.close()
         return 0

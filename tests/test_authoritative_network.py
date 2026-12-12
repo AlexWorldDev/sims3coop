@@ -48,6 +48,28 @@ class NetworkRoom(unittest.IsolatedAsyncioTestCase):
 class SharedHouseholdTests(NetworkRoom):
     shared = True
 
+    async def test_guest_recovers_committed_copy_once_without_overwriting(self):
+        import os
+        save = self.engine.save
+        extra = os.urandom(320000)
+        def bigger_save(request):
+            folder = save(request)
+            (folder / "Meta.data").write_bytes(extra)
+            return folder
+        self.engine.save = bigger_save
+        folder = self.root / "recovered"
+        with self.assertRaisesRegex(ProtocolError, "Нет готового"):
+            await self.guest.recover_copy(folder)
+        await self.host.checkpoint("player-save", timeout=12)
+        await self.guest.wait_world(lambda v: (v["checkpoint"] or {}).get("stage") == "complete")
+        restored = await self.guest.recover_copy(folder)
+        self.assertEqual(restored.name, "Coop_player-save.sims3")
+        self.assertEqual((restored / "Meta.data").read_bytes(), extra)
+        with self.assertRaises(FileExistsError):
+            await self.guest.recover_copy(folder)
+        self.assertEqual(list(folder.iterdir()), [restored])
+        self.assertEqual((restored / "Meta.data").read_bytes(), extra)
+
     async def test_authenticated_probe_does_not_replace_a_player_or_change_speed(self):
         from sims3coop.client import connect
         original = dict(self.server.players)
