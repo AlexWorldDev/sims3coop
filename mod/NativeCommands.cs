@@ -234,16 +234,8 @@ namespace Sims3Coop
                     new InteractionPriority(InteractionPriorityLevel.UserDirected), false, true) as Terrain.GoHere;
                 if (instance == null) throw new InvalidOperationException("Native GoHere unavailable");
                 instance.SetDestination(position, false);
-                Terrain.GoHere previous = sSubmittedRoute;
-                sSubmittedRoute = instance;
-                try
-                {
-                    // Normalize only the ordinary GoHere priority. The game
-                    // assigns special priorities during emergencies.
-                    HostQueueGate(instance);
-                    if (!actor.InteractionQueue.Add(instance)) throw new InvalidOperationException("Native route rejected by queue");
-                }
-                finally { sSubmittedRoute = previous; }
+                MarkPlayerRoute(instance);
+                if (!actor.InteractionQueue.Add(instance)) throw new InvalidOperationException("Native route rejected by queue");
                 return instance.Id.ToString(Inv);
             }
             if (op == "menu" || op == "interact")

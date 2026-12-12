@@ -551,7 +551,7 @@ class NativeGuestTests(unittest.TestCase):
             rows = (await host.rpc.call("describe_queue", ["101", "1001"])).splitlines()
             self.assertEqual([row.split()[0] for row in rows], ordered)
             self.assertIn("UserDirected 0 flags=40", rows[0])
-            self.assertIn("UserDirected 0 flags=0", rows[1])
+            self.assertIn("UserDirected 0 flags=40", rows[1])
             await guest.apply(world, 2)
             self.command(1, "hud-cancel")
             await asyncio.sleep(0.5)

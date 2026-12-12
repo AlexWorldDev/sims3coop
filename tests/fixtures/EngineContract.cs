@@ -295,13 +295,14 @@ namespace Sims3.Gameplay.ActorSystems
         public bool Add(Sims3.Gameplay.Interactions.InteractionInstance interaction) { return InsertInteraction(interaction, InteractionList.Count); }
         private bool InsertInteraction(Sims3.Gameplay.Interactions.InteractionInstance interaction, int index)
         {
-            var next=interaction as Sims3.Gameplay.Core.Terrain.GoHere;
             InteractionList.Insert(index, interaction);
-            if(index>0)
+            // The game walks backwards through the entire list on each add.
+            for(int i=InteractionList.Count-1;i>0;i--)
             {
-                var previous=InteractionList[index-1] as Sims3.Gameplay.Core.Terrain.GoHere;
+                var next=InteractionList[i] as Sims3.Gameplay.Core.Terrain.GoHere;
+                var previous=InteractionList[i-1] as Sims3.Gameplay.Core.Terrain.GoHere;
                 if(previous!=null && (next!=null ? next.ShouldReplace(previous) : previous.GetPriority().Value < 0))
-                    InteractionList.RemoveAt(index-1);
+                    InteractionList.RemoveAt(i-1);
             }
             return true;
         }
@@ -310,7 +311,8 @@ namespace Sims3.Gameplay.ActorSystems
 }
 namespace Sims3.Gameplay.Interactions
 {
-    public class InteractionInstance : FixtureUIBase { public bool RunInteraction() { return Run(); } public static int Runs; public virtual bool Run() { Runs++; return true; } public List<object> SelectedObjects; public Sims3.Gameplay.Autonomy.InteractionObjectPair InteractionObjectPair; public ulong Id; public InteractionDefinition InteractionDefinition; public object InstanceActor; public Sims3.Gameplay.Abstracts.GameObject Target; public int mFlags; }
+    public enum InteractionFlags : short { Autonomous=1, Continuation=8, UserDirected=64 }
+    public class InteractionInstance : FixtureUIBase { public bool RunInteraction() { return Run(); } public static int Runs; public virtual bool Run() { Runs++; return true; } public List<object> SelectedObjects; public Sims3.Gameplay.Autonomy.InteractionObjectPair InteractionObjectPair; public ulong Id; public InteractionDefinition InteractionDefinition; public object InstanceActor; public Sims3.Gameplay.Abstracts.GameObject Target; public InteractionFlags mFlags; }
 
     public class InteractionDefinition
     {
@@ -319,7 +321,7 @@ namespace Sims3.Gameplay.Interactions
         private static ulong sNext;
         protected static ulong Next() { return ++sNext; }
         public virtual InteractionInstance CreateInstance(Sims3.Gameplay.Abstracts.GameObject target, Sims3.Gameplay.Actors.Sim actor, Sims3.Gameplay.Autonomy.InteractionPriority priority, bool a, bool b)
-        { return new InteractionInstance { Id = Next(), InteractionDefinition = this, InstanceActor=actor, Target=target, mFlags=b ? 0x40 : 0 }; }
+        { return new InteractionInstance { Id = Next(), InteractionDefinition = this, InstanceActor=actor, Target=target, mFlags=b ? InteractionFlags.UserDirected : 0 }; }
     }
 }
 namespace Sims3.Gameplay
@@ -503,13 +505,13 @@ internal static class SyntheticGame
                     var point=new Sims3.SimIFace.Vector3(111,0,222);
                     var definition=Sims3.Gameplay.Core.Terrain.GoHere.GetSingleton(actor,point);
                     var entry=(Sims3.Gameplay.Core.Terrain.GoHere)definition.CreateInstance(Sims3.Gameplay.Core.Terrain.Singleton,actor,new Sims3.Gameplay.Autonomy.InteractionPriority(Sims3.Gameplay.Autonomy.InteractionPriorityLevel.UserDirected),false,true);
-                    entry.mFlags=0x40; entry.SetDestination(point,false); actor.InteractionQueue.Add(entry);
+                    entry.mFlags=Sims3.Gameplay.Interactions.InteractionFlags.UserDirected; entry.SetDestination(point,false); actor.InteractionQueue.Add(entry);
                 }
                 if(command=="click-route")
                 {
                     var definition=Sims3.Gameplay.Core.Terrain.GoHere.GetSingleton(one,new Sims3.SimIFace.Vector3(4500,0,700));
                     var entry=(Sims3.Gameplay.Core.Terrain.GoHere)definition.CreateInstance(Sims3.Gameplay.Core.Terrain.Singleton,one,new Sims3.Gameplay.Autonomy.InteractionPriority(Sims3.Gameplay.Autonomy.InteractionPriorityLevel.UserDirected),false,true);
-                    entry.mFlags=0x40; entry.SetDestination(new Sims3.SimIFace.Vector3(4500,0,700),false); one.InteractionQueue.Add(entry);
+                    entry.mFlags=Sims3.Gameplay.Interactions.InteractionFlags.UserDirected; entry.SetDestination(new Sims3.SimIFace.Vector3(4500,0,700),false); one.InteractionQueue.Add(entry);
                 }
                 if(command=="visual")
                 {
