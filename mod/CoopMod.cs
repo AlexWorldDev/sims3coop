@@ -78,8 +78,12 @@ namespace Sims3Coop
 
         private static void Schedule(int generation)
         {
-            Simulator.AddObject(new OneShotFunctionTask(new Function(new Pump(generation).Run),
-                StopWatch.TickStyles.Seconds, 0.05f));
+            // Gameplay.OneShotFunctionTask increments UIManager.TaskCount. A
+            // recurring chain keeps that count above zero and prevents PlayFlow
+            // from activating a newly selected household. The timed UI task is
+            // non-blocking and must keep pumping while the simulation is paused.
+            Simulator.AddObject(new Sims3.UI.OneShotFunctionTask(new Sims3.UI.Function(new Pump(generation).Run),
+                StopWatch.TickStyles.Seconds, 0.05f, false, false));
         }
 
         private sealed class Pump

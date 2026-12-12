@@ -294,14 +294,20 @@ namespace Sims3Coop
             if (Responder.Instance == null || Responder.Instance.OptionsModel == null || !Responder.Instance.OptionsModel.CanSaveGame())
                 throw new InvalidOperationException("Native game cannot save in its current state");
             string name = "Coop_" + id + ".sims3";
-            LoadSaveFileInfo info = LoadSaveManager.CreateLoadSaveFileInfo(name);
-            if (info == null) throw new InvalidOperationException("Native save info creation failed");
+            IOptionsModel model = Responder.Instance.OptionsModel;
+            if (model.SaveGameInProgress) throw new InvalidOperationException("Another game save is in progress");
+            string previousName = model.SaveName;
+            bool saved = false;
+            model.SaveName = name;
             try
             {
-                uint result = LoadSaveManager.SaveGame(info, false);
-                if (result != 0) throw new InvalidOperationException("Native save returned " + result.ToString(Inv));
+                // synchronous, new save file, no Save As name dialog. Unlike
+                // LoadSaveManager.SaveGame alone this also writes Meta.data and
+                // the thumbnails required for the game's load menu.
+                saved = model.SaveGame(true, true, false);
+                if (!saved) throw new InvalidOperationException("Native game save failed");
             }
-            finally { info.Dispose(); }
+            finally { if (!saved) model.SaveName = previousName; }
             return name;
         }
     }

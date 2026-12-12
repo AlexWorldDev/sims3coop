@@ -22,6 +22,7 @@ namespace Sims3Coop
             ContainmentCapture capture = new ContainmentCapture();
             Queue<GameObject> pending = new Queue<GameObject>();
             Dictionary<GameObject, bool> seen = new Dictionary<GameObject, bool>();
+            Dictionary<Sims3.Gameplay.Inventory, bool> inventories = new Dictionary<Sims3.Gameplay.Inventory, bool>();
             Dictionary<string, string> owners = new Dictionary<string, string>();
             foreach (Sim sim in LotManager.Actors) if (sim != null) pending.Enqueue(sim);
             foreach (GameObject obj in Sims3.Gameplay.Queries.GetObjects<GameObject>()) if (obj != null) pending.Enqueue(obj);
@@ -31,19 +32,27 @@ namespace Sims3Coop
                 if (obj == null || obj.HasBeenDestroyed || seen.ContainsKey(obj) || obj is Lot || obj is Terrain) continue;
                 seen.Add(obj, true); capture.Entities.Add(obj);
                 if (seen.Count > 32768) throw new InvalidOperationException("Containment catalog too large");
-                if (obj.Inventory != null)
+                Sims3.Gameplay.Inventory inventory = obj.Inventory;
+                if (inventory != null && !inventories.ContainsKey(inventory))
                 {
-                    List<IGameObject> items = obj.Inventory.FindAll<IGameObject>(false);
+                    // Fridges on one home lot expose the same household storage.
+                    // Inventory.Owner is the canonical hidden GameObject, not
+                    // necessarily the visible object exposing this inventory.
+                    GameObject owner = inventory.Owner as GameObject;
+                    if (owner == null || owner.HasBeenDestroyed || !object.ReferenceEquals(owner.Inventory, inventory))
+                        throw new InvalidOperationException("Inventory has no live canonical owner");
+                    inventories.Add(inventory, true); pending.Enqueue(owner);
+                    List<IGameObject> items = inventory.FindAll<IGameObject>(false);
                     if (items == null || items.Count > 2048) throw new InvalidOperationException("Inventory unreadable or too large");
-                    StringBuilder row = new StringBuilder("I\t"); row.Append(NativeObjectId(obj)).Append('\t');
+                    StringBuilder row = new StringBuilder("I\t"); row.Append(NativeObjectId(owner)).Append('\t');
                     bool first = true;
                     foreach (IGameObject value in items)
                     {
                         GameObject item = value as GameObject;
                         if (item == null || item.HasBeenDestroyed) throw new InvalidOperationException("Inventory item has no live object description");
                         string id = NativeObjectId(item);
-                        if (owners.ContainsKey(id)) throw new InvalidOperationException("Item appears in two inventories");
-                        owners.Add(id, NativeObjectId(obj));
+                        if (owners.ContainsKey(id)) throw new InvalidOperationException("Item appears in two inventories: " + id + " (" + item.GetType().FullName + "), owners " + owners[id] + " and " + NativeObjectId(obj) + " (" + obj.GetType().FullName + ")");
+                        owners.Add(id, NativeObjectId(owner));
                         if (!first) row.Append(','); first = false;
                         row.Append(id); pending.Enqueue(item);
                     }

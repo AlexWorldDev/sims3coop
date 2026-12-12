@@ -198,4 +198,7 @@ class NativeHost:
         name = await self.rpc.call("save", [request], request="save-" + request, timeout=300)
         if name != target.name or not target.is_dir():
             raise ProtocolError("native saver did not produce the expected save directory")
+        metadata = target / "Meta.data"
+        if not metadata.is_file() or not metadata.stat().st_size or not any(p.is_file() and p.stat().st_size for p in target.glob("*.nhd")):
+            raise ProtocolError("native saver produced an incomplete save (Meta.data/world missing)")
         return target

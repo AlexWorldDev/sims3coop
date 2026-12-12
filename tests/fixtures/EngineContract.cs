@@ -142,8 +142,8 @@ namespace Sims3.SimIFace
     public static class StopWatch { public enum TickStyles { Seconds } }
     public static class Simulator
     {
-        public static Queue<Sims3.Gameplay.OneShotFunctionTask> Tasks = new Queue<Sims3.Gameplay.OneShotFunctionTask>();
-        public static void AddObject(object task) { Tasks.Enqueue((Sims3.Gameplay.OneShotFunctionTask)task); }
+        public static Queue<FixtureTask> Tasks = new Queue<FixtureTask>();
+        public static void AddObject(object task) { Tasks.Enqueue((FixtureTask)task); }
     }
 }
 namespace Sims3.Gameplay.Utilities
@@ -153,10 +153,24 @@ namespace Sims3.Gameplay.Utilities
 namespace Sims3.Gameplay
 {
     public delegate void Function();
-    public class OneShotFunctionTask
+    public class OneShotFunctionTask : FixtureTask
     {
-        public Function Action;
-        public OneShotFunctionTask(Function action, Sims3.SimIFace.StopWatch.TickStyles style, float delay) { Action = action; }
+        public OneShotFunctionTask(Function action, Sims3.SimIFace.StopWatch.TickStyles style, float delay)
+        { Action = new Action(action.Invoke); Sims3.UI.UIManager.TaskCount++; }
+    }
+}
+public abstract class FixtureTask { public Action Action; }
+namespace Sims3.UI
+{
+    public delegate void Function();
+    public static class UIManager { public static uint TaskCount; }
+    public class OneShotFunctionTask : FixtureTask
+    {
+        public OneShotFunctionTask(Function action,Sims3.SimIFace.StopWatch.TickStyles style,float delay,bool pauseOnModal,bool pauseWithSimulator)
+        {
+            if(pauseOnModal || pauseWithSimulator) throw new Exception("Bridge must run during pauses/modal UI");
+            Action=new Action(action.Invoke);
+        }
     }
 }
 namespace Sims3.Gameplay.CAS
@@ -331,7 +345,23 @@ namespace Sims3.Gameplay.ObjectComponents
 }
 namespace Sims3.UI
 {
-    public class OptionsDouble { public bool CanSaveGame() { return true; } }
+    public interface IOptionsModel
+    {
+        bool CanSaveGame(); bool SaveGameInProgress { get; }
+        string SaveName { get; set; } bool SaveGame(bool synchronous,bool newFile,bool showSaveAs);
+    }
+    public class OptionsDouble : IOptionsModel
+    {
+        public bool CanSaveGame() { return true; }
+        public bool SaveGameInProgress { get { return false; } }
+        public string SaveName { get; set; }
+        public bool Succeeds=true; public int Saves;
+        public bool SaveGame(bool synchronous,bool newFile,bool showSaveAs)
+        {
+            if(!synchronous || !newFile || showSaveAs) throw new Exception("Incorrect checkpoint save options");
+            Saves++; return Succeeds;
+        }
+    }
     public class Responder
     {
         public static Responder Instance = new Responder();
@@ -406,6 +436,17 @@ internal static class SyntheticGame
             lock(input) while(input.Count > 0)
             {
                 string command=input.Dequeue();
+                if(command=="shared-inventory")
+                {
+                    var storage=new Sims3.Gameplay.Abstracts.GameObject { ObjectId=new Sims3.SimIFace.ObjectGuid(9010),LotCurrent=lamp.LotCurrent,Position=new Sims3.SimIFace.Vector3(2510,0,500) };
+                    storage.Inventory=new Sims3.Gameplay.Inventory(storage);
+                    // The hidden storage is intentionally absent from Queries:
+                    // it must be reached through the visible inventory aliases.
+                    for(int i=0;i<2;i++) Sims3.Gameplay.Queries.All.Add(new Sims3.Gameplay.Abstracts.GameObject {
+                        ObjectId=new Sims3.SimIFace.ObjectGuid((ulong)(9011+i)),LotCurrent=lamp.LotCurrent,
+                        Position=new Sims3.SimIFace.Vector3(2520+i,0,500),Inventory=storage.Inventory });
+                    storage.Inventory.TryToAddTemporary(lamp);
+                }
                 if(command=="click-menu")
                 {
                     var definition=new FixtureChoice(2);
@@ -518,7 +559,9 @@ internal static class SyntheticGame
         if(!Object.ReferenceEquals(sacs,Sims3.SimIFace.SacsProxy.Current) || !Object.ReferenceEquals(animation,Sims3.SimIFace.Animation.Current))
             throw new Exception("Bootstrap replaced native interfaces before household selection");
         Sims3.SimIFace.World.Loaded();
+        if(Sims3.UI.UIManager.TaskCount!=0) throw new Exception("Bridge blocks the household activation UI");
         Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
+        if(Sims3.UI.UIManager.TaskCount!=0) throw new Exception("Recurring bridge blocks the household activation UI");
         string info=StartupRpc("info", "", 2);
         if(!info.Contains("phase=select-household") || !info.Contains("animation_mirror=deferred"))
             throw new Exception("No usable pre-household diagnostics: "+info);
@@ -534,6 +577,12 @@ internal static class SyntheticGame
             throw new Exception("Presentation adapters did not install after household selection");
         if(Object.ReferenceEquals(sacs,Sims3.SimIFace.SacsProxy.Current) || Object.ReferenceEquals(animation,Sims3.SimIFace.Animation.Current))
             throw new Exception("Expected both presentation adapters to be installed");
+        StartupRpc("role", "host", 12);
+        if(StartupRpc("save", "metadata", 14)!="Coop_metadata.sims3" || Sims3.UI.Responder.Instance.OptionsModel.Saves!=1)
+            throw new Exception("Checkpoint bypassed the complete game save API");
+        Sims3.UI.Responder.Instance.OptionsModel.Succeeds=false;
+        if(!StartupRpc("save", "failed", 16).Contains("Native game save failed") || Sims3.UI.Responder.Instance.OptionsModel.SaveName!="Coop_metadata.sims3")
+            throw new Exception("Failed checkpoint changed the active save name");
         Sims3.SimIFace.World.Quit();
         while(Sims3.SimIFace.Simulator.Tasks.Count>0) Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
         if(BitConverter.ToInt32(Sims3Coop.Coop.Mailbox,40)!=0 || Sims3Coop.Coop.ExportFrame[0]!=0 || Sims3Coop.Coop.ImportFrame[0]!=0)

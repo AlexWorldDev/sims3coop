@@ -139,6 +139,19 @@ class NativeGuestTests(unittest.TestCase):
                 if line.startswith("PROBE|"): self.assertEqual(line.split("|")[5], "0")
         asyncio.run(scenario())
 
+    def test_shared_inventory_aliases_capture_one_canonical_hidden_owner(self):
+        async def scenario():
+            self.command(0, "shared-inventory")
+            await asyncio.sleep(0.35)
+            host = NativeHost(self.memories[0], self.root / "saves")
+            await host.initialize()
+            world = await host.capture()
+            storage = [c for c in world["containers"] if "o:9001" in c["items"]]
+            self.assertEqual(storage, [{"owner": "o:9010", "items": ["o:9001"]}])
+            self.assertEqual({o["id"] for o in world["objects"]}, {"o:9001", "o:9010", "o:9011", "o:9012"})
+            self.assertTrue(next(o for o in world["objects"] if o["id"] == "o:9001")["state"]["inventory"])
+        asyncio.run(scenario())
+
     def test_inventory_transfer_to_other_family_hand_and_world_preserves_identity(self):
         async def scenario():
             host = NativeHost(self.memories[0], self.root / "saves")
