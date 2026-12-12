@@ -34,7 +34,7 @@ class NativeSaveTests(unittest.IsolatedAsyncioTestCase):
     async def test_complete_native_save_is_returned_for_archiving(self):
         with tempfile.TemporaryDirectory() as folder:
             target = await self.run_save(folder, {"Meta.data": b"meta", "world.nhd": b"world"})
-            self.assertEqual(target, Path(folder) / "Coop_probe.sims3")
+            self.assertTrue(target.samefile(Path(folder) / "Coop_probe.sims3"))
 
     async def test_existing_checkpoint_is_rejected_before_native_rpc(self):
         with tempfile.TemporaryDirectory() as folder:
