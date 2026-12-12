@@ -118,6 +118,21 @@ class NativeRPC:
             raise TimeoutError("native RPC timed out; outcome unknown for " + request)
 
 
+def dormant_props(world):
+    """Unreferenced TS3 prop templates recreated in the off-world pool on load."""
+    referenced = {c["owner"] for c in world["containers"]}
+    referenced.update(item for c in world["containers"] for item in c["items"])
+    referenced.update(value for a in world["attachments"] for value in (a["child"], a["parent"]))
+    referenced.update(q.get("target") for s in world["sims"] for q in s["queue"])
+    for event in world["presentation"] + world["presentation_baseline"]:
+        referenced.update(t[2:] for t in [event["result"], *event["arguments"]] if t.startswith("g:"))
+    return {o["id"] for o in world["objects"]
+            if o["lot"] == "18446744073709551615" and o["id"] not in referenced
+            and o.get("class", "").startswith("Sims3.Gameplay.Objects.")
+            and (o["position"] == [-20000] * 3 or
+                 (o["position"] == [0] * 3 and o["class"] == "Sims3.Gameplay.Objects.FoodObjects.Ingredient"))}
+
+
 class NativeHost:
     capabilities = ["go_here", "interact", "cancel", "menu", "move_object", "save"]
 
@@ -125,6 +140,20 @@ class NativeHost:
         self.rpc = NativeRPC(memory)
         self.saves = Path(saves_folder).resolve()
         self.world = None
+        self._dormant = None
+
+    def decode_catalog(self, raw):
+        world = parse_capture(raw)
+        dormant = dormant_props(world)
+        # Once an item enters gameplay it stays managed even if it later
+        # returns off-world. Disappearing from the stream means destruction.
+        if self._dormant is None:
+            self._dormant = dormant
+        else:
+            self._dormant.intersection_update(dormant)
+        world["objects"] = [o for o in world["objects"] if o["id"] not in self._dormant]
+        self.world = world
+        return world
 
     async def initialize(self):
         info = await self.rpc.call("info")
@@ -139,16 +168,14 @@ class NativeHost:
     async def capture(self):
         if getattr(self.rpc.memory, "supports_bulk", False):
             sequence = int(await self.rpc.call("catalog_bulk"))
-            self.world = parse_capture(self.rpc.memory.read_bulk(self.rpc.epoch, sequence))
-            return self.world
+            return self.decode_catalog(self.rpc.memory.read_bulk(self.rpc.epoch, sequence))
         length = int(await self.rpc.call("catalog"))
         if not 0 <= length <= 8 * 1024**2:
             raise ProtocolError("native capture too large")
         pieces = []
         for offset in range(0, length, 4000):
             pieces.append(un64(await self.rpc.call("page", [offset])))
-        self.world = parse_capture("".join(pieces))
-        return self.world
+        return self.decode_catalog("".join(pieces))
 
     async def speed(self, value):
         await self.rpc.call("speed", [value])

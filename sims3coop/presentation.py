@@ -38,6 +38,15 @@ def baseline_world_bindings(host, local, tolerance=0.01):
     # Bind world objects first, then descend through already bound owners.
     depth_order = [o["id"] for o in host["objects"] if o["id"] not in hp] + order
     host_objects = {o["id"]: o for o in host["objects"]}
+    # 1.67 restores native IDs for saved objects but may re-create temporary
+    # props. Accept ambiguous twins by ID only with whole-catalog evidence:
+    # every ID, resource, class, lot, placement and pose must agree.
+    local_objects = {o["id"]: o for o in local["objects"]}
+    same_catalog = (host_objects.keys() == local_objects.keys() and hp == lp and
+                    all(hid.startswith("o:") and hid[2:].isdigit() and obj.get("class") and
+                        all(obj.get(k) == local_objects[hid].get(k)
+                            for k in ("resource", "class", "lot", "position", "forward", "state"))
+                        for hid, obj in host_objects.items()))
     mapping = {s["id"]: s["id"] for s in host["sims"]}
     used = set()
     identities, by_resource, by_placement = {}, defaultdict(list), defaultdict(list)
@@ -66,6 +75,10 @@ def baseline_world_bindings(host, local, tolerance=0.01):
             if candidate["id"] in used or candidate["resource"] != obj["resource"] or (obj.get("class") and candidate.get("class") and obj["class"] != candidate["class"]):
                 raise ProtocolError("persistent object identity conflicts with its resource/class")
             mapping[hid] = candidate["id"]; used.add(candidate["id"])
+            continue
+        if same_catalog and hid not in used:
+            mapping[hid] = hid
+            used.add(hid)
             continue
         placement = hp.get(hid)
         expected = None

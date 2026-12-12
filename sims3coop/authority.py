@@ -187,11 +187,11 @@ class Authority:
             raise ProtocolError("checkpoint is not awaiting an archive")
         self.checkpoint.update(stage="complete", sha256=digest)
 
-    def view(self, player, after=0):
+    def view(self, player, after=0, *, include_world=True):
         peer = self.peers[player]
         return {"type": "authority", "revision": self.revision,
                 "status": "ready" if self.available() and self.mirrors_ready() else "waiting",
-                "world": copy.deepcopy(self.world), "household": peer["household"],
+                "world": copy.deepcopy(self.world) if include_world else None, "household": peer["household"],
                 "speed": self.effective_speed(), "capabilities": sorted(self.capabilities),
                 "commands": self.dispatch() if player == "one" else [],
                 "results": self.journal.results(player, after), "checkpoint": copy.deepcopy(self.checkpoint)}

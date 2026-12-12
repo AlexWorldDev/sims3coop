@@ -24,6 +24,8 @@ async def connect(host, port, invitation, player, household, manifest, *, protoc
         key = bytes.fromhex(invitation["secret"])
         hello = {"session": invitation["session"], "player": player,
                  "household": household, "fingerprint": fingerprint(manifest), "protocol": protocol}
+        if protocol == 2:
+            hello["compact_world"] = 1
         await write_json(writer, {**hello, "proof": mac(key, {"nonce": nonce, "hello": hello})})
         derived = hmac.new(key, nonce.encode("ascii"), hashlib.sha256).digest()
         channel = Channel(reader, writer, derived)
@@ -39,6 +41,7 @@ async def connect(host, port, invitation, player, household, manifest, *, protoc
         if first["body"].get("type") != "welcome":
             raise ProtocolError("welcome expected")
         channel.received = 1
+        channel.compact_world = protocol == 2 and first["body"].get("compact_world") == 1
         return channel
     except BaseException:
         writer.close()

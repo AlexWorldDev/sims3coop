@@ -52,6 +52,11 @@ class AuthoritativeClient:
                 if kind == "error":
                     raise ProtocolError(body["message"])
                 if kind == "authority":
+                    if body.get("reuse_world"):
+                        if (not self.channel.compact_world or not self.latest or not self.latest.get("world")
+                                or self.latest["revision"] != body["revision"] or body.get("world") is not None):
+                            raise ProtocolError("missing baseline for repeated world revision")
+                        body["world"] = self.latest["world"]
                     self.latest = body
                     for outcome in body["results"]:
                         future = self.requests.get(outcome["request"])

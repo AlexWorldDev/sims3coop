@@ -53,15 +53,23 @@ class AuthoritativeServer:
             self.authority.attach(candidate, hello.get("household"))
             player = candidate
             self.players[player] = writer
-            await channel.send({"type": "welcome", "mode": "host-authoritative-v2", "household": hello["household"]})
+            channel.compact_world = hello.get("compact_world") == 1
+            await channel.send({"type": "welcome", "mode": "host-authoritative-v2", "household": hello["household"],
+                                "compact_world": int(channel.compact_world)})
             LOG.info("Authoritative player %s connected, household %s", player, hello["household"])
 
             async def updates():
+                sent_revision = None
                 while True:
                     # Reliable responses cannot be overwritten by a newer snapshot.
                     while not replies.empty():
                         await send_message(channel, replies.get_nowait())
-                    await send_message(channel, self.authority.view(player, after))
+                    reuse = channel.compact_world and sent_revision == self.authority.revision and bool(sent_revision)
+                    view = self.authority.view(player, after, include_world=not reuse)
+                    if reuse:
+                        view["reuse_world"] = True
+                    await send_message(channel, view)
+                    sent_revision = view["revision"]
                     await asyncio.sleep(0.25)
 
             sender = asyncio.create_task(updates())

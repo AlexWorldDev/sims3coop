@@ -2,7 +2,7 @@ import copy
 import unittest
 
 from sims3coop.presentation import baseline_bindings, baseline_world_bindings, encode_frame
-from sims3coop.native import parse_capture
+from sims3coop.native import NativeHost, parse_capture
 from sims3coop.protocol import ProtocolError
 from sims3coop.reference_engine import ReferenceEngine
 from sims3coop.world import validate_world
@@ -45,6 +45,36 @@ class PresentationTests(unittest.TestCase):
         world["presentation_head"] = 1
         with self.assertRaisesRegex(ProtocolError, "gap"):
             validate_world(world)
+
+    def test_native_twins_require_a_matching_catalog_when_tokens_regenerate(self):
+        host = ReferenceEngine().capture()
+        for i, obj in enumerate(host["objects"]):
+            obj.update(id=f"o:{i}", resource="same", lot="11", position=[0, 0, 0],
+                       identity=f"{i:032x}", **{"class": "Game.Object"})
+        local = copy.deepcopy(host)
+        local["objects"].reverse()
+        for i, obj in enumerate(local["objects"]):
+            obj["identity"] = f"{i+5:032x}"
+        self.assertEqual(baseline_world_bindings(host, local), {"o:0": "o:0", "o:1": "o:1"})
+        local["objects"][0]["state"]["changed"] = True
+        with self.assertRaisesRegex(ProtocolError, "ambiguous"):
+            baseline_world_bindings(host, local)
+
+    def test_off_world_props_are_tracked_after_first_use_and_never_dropped(self):
+        catalog = NativeHost.__new__(NativeHost)
+        catalog._dormant = None
+        world = ReferenceEngine().capture()
+        for index, obj in enumerate(world["objects"]):
+            obj.update(lot=str(2**64 - 1), position=[-20000] * 3, identity=f"{index:032x}",
+                       **{"class": "Sims3.Gameplay.Objects.Toys.Football"})
+        world["attachments"] = [{"child": "obj:coffee", "parent": "1001", "bone": True,
+                                 "slot": 7, "occupy": False}]
+        self.assertEqual([o["id"] for o in catalog.decode_catalog(encode_frame(world))["objects"]], ["obj:coffee"])
+        world["objects"][1]["position"] = [5, 0, 1]
+        self.assertEqual(len(catalog.decode_catalog(encode_frame(world))["objects"]), 2)
+        world["objects"][1]["position"] = [-20000] * 3
+        world["attachments"] = []
+        self.assertEqual(len(catalog.decode_catalog(encode_frame(world))["objects"]), 2)
 
     def test_saved_identities_bind_identical_colocated_items_after_movement(self):
         host = ReferenceEngine().capture()

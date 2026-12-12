@@ -61,6 +61,17 @@ class AuthoritativeNetworkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["objects"][0]["state"]["uses"], 1)
         self.assertEqual(saved["clock"]["speed"], 0)
 
+    async def test_status_updates_reuse_only_the_same_world_revision(self):
+        self.host_task.cancel()
+        await asyncio.gather(self.host_task, return_exceptions=True)
+        first = await self.guest.wait_world(lambda v: v.get("reuse_world"), timeout=4)
+        self.assertTrue(first["world"]["objects"])
+        await self.guest.vote_speed(1)
+        await self.host.vote_speed(1)
+        next_view = await self.guest.wait_world(lambda v: v["speed"] == 1, timeout=4)
+        self.assertEqual(next_view["revision"], first["revision"])
+        self.assertIs(next_view["world"], first["world"])
+
     async def test_guest_key_cannot_impersonate_host(self):
         forged = {**self.guest_invite, "player": "one"}
         with self.assertRaisesRegex(ProtocolError, "authentication"):
