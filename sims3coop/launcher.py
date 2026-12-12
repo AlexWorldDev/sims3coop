@@ -3,13 +3,13 @@ import os
 import csv
 from pathlib import Path
 import queue
+import re
 import subprocess
-import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-ROOT = Path(__file__).resolve().parents[1]
+from .paths import RESOURCES, WORKSPACE as ROOT, worker_command
 
 
 def select_pid(text):
@@ -30,11 +30,13 @@ def documents():
 
 
 class Launcher:
+    closing = False
+
     def __init__(self, root):
         self.root, self.jobs, self.messages = root, {}, queue.Queue()
         root.title("Sims 3 Co-op — разработка 0.5")
-        root.geometry("960x850")
-        root.minsize(850, 760)
+        root.geometry("960x" + str(min(850, max(620, root.winfo_screenheight() - 95))))
+        root.minsize(830, 620)
         root.protocol("WM_DELETE_WINDOW", self.close)
         box = ttk.Frame(root, padding=18)
         box.pack(fill="both", expand=True)
@@ -74,7 +76,7 @@ class Launcher:
                         variable=self.allow_shared).pack(side="left", padx=12)
         actions = ttk.Frame(box)
         actions.pack(fill="x", pady=(14, 6))
-        setup = [("Установить комплект", self.install_kit)] if (ROOT / "kit/hashes.json").exists() else [("Собрать оба пакета", self.build_engine)]
+        setup = [("Установить комплект", self.install_kit)] if (RESOURCES / "kit/hashes.json").exists() else [("Собрать оба пакета", self.build_engine)]
         for label, callback in setup + [("Опись контента", self.make_inventory), ("Приглашения", self.create),
                                         ("Сверить комнату", self.verify), ("Демо без игры", self.demo)]:
             ttk.Button(actions, text=label, command=callback).pack(side="left", padx=(0, 8))
@@ -125,12 +127,19 @@ class Launcher:
             "--player", self.player.get(), "--invite", self.value("invite")]))
 
     def start(self, name, args):
-        if name in self.jobs and self.jobs[name].poll() is None:
+        running = {key for key, job in self.jobs.items() if job.poll() is None}
+        if self.closing:
+            raise ValueError("Лаунчер завершает работу")
+        if name in running:
             raise ValueError("Уже запущено: " + name)
+        if "установка" in running or (name == "установка" and running):
+            raise ValueError("Завершите остальные операции перед установкой и дождитесь её окончания.")
+        if "опись" in running and name in ("приглашения", "проверка", "подключение"):
+            raise ValueError("Дождитесь завершения описи контента")
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
-        process = subprocess.Popen([sys.executable, "-m", "sims3coop", *args], cwd=ROOT, env=env,
-                                   stdin=subprocess.PIPE if "--launcher-pipe" in args else None,
+        process = subprocess.Popen(worker_command(args), cwd=ROOT, env=env,
+                                   stdin=subprocess.PIPE if "--launcher-pipe" in args else subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                    encoding="utf-8", errors="replace", creationflags=flags)
         self.jobs[name] = process
@@ -194,7 +203,7 @@ class Launcher:
             if self.player.get() != "one":
                 raise ValueError("Сервер запускает хост")
             config = Path(self.value("config"))
-            self.start("сервер", ["authority-server", "--config", str(config), "--bind", self.value("bind"),
+            self.start("сервер", ["authority-server", "--launcher-pipe", "--config", str(config), "--bind", self.value("bind"),
                                   "--data", str(config.parent / "authority")])
         self.safely(listen)
 
@@ -246,23 +255,42 @@ class Launcher:
         self.root.after(100, self.poll)
 
     def stop(self):
-        for process in self.jobs.values():
+        for name, process in self.jobs.items():
             if process.poll() is None:
                 if process.stdin:
                     process.stdin.close()
-                else:
+                elif name not in ("установка", "приглашения", "опись"):
                     process.terminate()
-        self.status.set("Подключение остановлено. Перед одиночной игрой заново загрузите сохранение.")
+        self.status.set("Завершаем операции. Дождитесь окончания записи файлов и отключения.")
 
     def close(self):
+        if self.closing:
+            return
+        self.closing = True
         self.stop()
-        self.root.destroy()
+        self.finish_close()
+
+    def finish_close(self):
+        # Keep the one-file runtime available until its workers finish cleanup.
+        if any(job.poll() is None for job in self.jobs.values()):
+            self.root.after(150, self.finish_close)
+        else:
+            self.root.destroy()
 
     def open_readme(self):
-        os.startfile(str(ROOT / "docs/first-session.md"))
+        window = tk.Toplevel(self.root)
+        window.title("Sims 3 Co-op — первый запуск")
+        from tkinter.scrolledtext import ScrolledText
+        text = ScrolledText(window, width=88, height=28, wrap="word", padx=12, pady=10,
+                            font=("Segoe UI", 10))
+        text.pack(fill="both", expand=True)
+        manual = (RESOURCES / "docs/first-session.md").read_text(encoding="utf-8")
+        text.insert("end", re.sub(r"(?m)^#+ ", "", manual.replace("**", "")))
+        text.configure(state="disabled")
 
 
 def launch():
+    ROOT.mkdir(parents=True, exist_ok=True)
     root = tk.Tk()
     Launcher(root)
     root.mainloop()

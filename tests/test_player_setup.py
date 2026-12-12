@@ -59,6 +59,35 @@ class PlayerSetupTests(unittest.TestCase):
                 install_kit(self.root, mods, kit)
         self.assertFalse(mods.exists())
 
+    def test_incomplete_save_cannot_issue_invites(self):
+        save = self.root / "Broken.sims3"
+        save.mkdir()
+        (save / "Meta.data").write_bytes(b"fixture")
+        (save / "town.nhd").touch()
+        (self.root / "mod.package").write_bytes(b"content")
+        data = self.root / "inventory.json"
+        data.write_text(json.dumps(inventory([self.root])))
+        room = self.root / "room"
+        self.assertEqual(main(["create-authority", "--save", str(save), "--inventory", str(data),
+                               "--out", str(room)]), 1)
+        self.assertFalse(room.exists())
+
+    def test_close_waits_for_install_and_blocks_simultaneous_inventory(self):
+        from unittest.mock import Mock
+        ui = Launcher.__new__(Launcher)
+        ui.root, ui.status = Mock(), Mock()
+        process = Mock(stdin=None)
+        process.poll.return_value = None
+        ui.jobs = {"установка": process}
+        with self.assertRaisesRegex(ValueError, "установкой"):
+            ui.start("опись", ["inventory"])
+        ui.close()
+        process.terminate.assert_not_called()
+        ui.root.destroy.assert_not_called()
+        process.poll.return_value = 0
+        ui.root.after.call_args.args[1]()
+        ui.root.destroy.assert_called_once()
+
     def test_select_process_only_when_unambiguous(self):
         one = '"Ts3W.exe","123","Console"'
         self.assertEqual(select_pid(one), 123)

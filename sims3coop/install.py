@@ -3,9 +3,11 @@ from pathlib import Path
 import re
 import shutil
 import struct
+import tempfile
 import uuid
 
 from .build import ROOT
+from .paths import WORKSPACE
 from third_party.sims3_mcp.dbpf import TYPE_S3SA
 
 
@@ -20,7 +22,12 @@ def script_keys(path):
             raise ValueError("Invalid package index")
         stream.seek(offset)
         data = stream.read(count * 32 + 20)
+    if len(data) < 4:
+        raise ValueError("Truncated package index: " + str(path))
     flags = struct.unpack_from("<I", data)[0]
+    fixed = (flags & 15).bit_count()
+    if len(data) < 4 + 4 * fixed + count * (32 - fixed * 4):
+        raise ValueError("Truncated package index: " + str(path))
     cursor, constants = 4, []
     for bit in range(4):
         constants.append(struct.unpack_from("<I", data, cursor)[0] if flags & (1 << bit) else None)
@@ -44,7 +51,8 @@ def install(mods, *, dist=None, backups=None):
     for name in names:
         if not (dist / name).is_file(): raise ValueError("Build both packages first: " + name)
     cfg = mods / "Resource.cfg"
-    if cfg.exists() and not re.search(r"PackedFile\s+Packages[/\\]\*\.package", cfg.read_text(encoding="utf-8-sig"), re.I):
+    if cfg.exists() and not re.search(r"^[ \t]*PackedFile[ \t]+Packages[/\\]\*\.package(?:\s|$)",
+                                      cfg.read_text(encoding="utf-8-sig", errors="replace"), re.I | re.M):
         raise ValueError("Resource.cfg does not load packages directly from Packages")
     keys = set().union(*(script_keys(dist / name) for name in names))
     destinations = {mods / "Packages" / name for name in names}
@@ -53,18 +61,36 @@ def install(mods, *, dist=None, backups=None):
         if keys & script_keys(package): raise ValueError("Conflicting script override: " + str(package))
     packages = mods / "Packages"
     packages.mkdir(parents=True, exist_ok=True)
-    backup = Path(backups or ROOT / "local/install-backups") / uuid.uuid4().hex
+    backup = Path(backups or WORKSPACE / "local/install-backups") / uuid.uuid4().hex
     backup.mkdir(parents=True)
-    for target in destinations:
-        if target.exists(): shutil.copy2(target, backup / target.name)
-    for name in names:
-        target = packages / name
-        staged = target.with_suffix(".pending")
-        shutil.copyfile(dist / name, staged)
-        staged.replace(target)
-    if not cfg.exists(): shutil.copyfile(ROOT / "mod/Resource.cfg", cfg)
     cache = mods.parent / "scriptCache.package"
-    if cache.exists():
-        shutil.copy2(cache, backup / cache.name)
-        cache.unlink()
+    for target in (*destinations, cache):
+        if target.exists():
+            shutil.copy2(target, backup / target.name)
+    # Stage on the destination volume so that replace is atomic even when
+    # Documents and LocalAppData live on different drives.
+    with tempfile.TemporaryDirectory(dir=mods, prefix=".coop-stage-") as work:
+        staged = Path(work)
+        changes = [(dist / name, packages / name) for name in names]
+        if not cfg.exists():
+            changes.append((ROOT / "mod/Resource.cfg", cfg))
+        for source, target in changes:
+            shutil.copyfile(source, staged / target.name)
+        replaced = []
+        try:
+            for _, target in changes:
+                (staged / target.name).replace(target)
+                replaced.append(target)
+            if (backup / cache.name).is_file():
+                cache.unlink()
+        except OSError:
+            for target in reversed(replaced):
+                old = backup / target.name
+                if old.is_file():
+                    restore = staged / target.name
+                    shutil.copy2(old, restore)
+                    restore.replace(target)
+                else:
+                    target.unlink(missing_ok=True)
+            raise
     return packages, backup

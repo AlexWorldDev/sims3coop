@@ -1,0 +1,129 @@
+"""Exercise the shipped binary in an isolated profile using local build fixtures."""
+from contextlib import closing
+import os
+from pathlib import Path
+import queue
+import shutil
+import socket
+import sqlite3
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from third_party.sims3_mcp.dbpf import Package, TYPE_S3SA, s3sa_encode, PackageWriter
+from sims3coop.kit import ENGINE, SCRIPT, digest
+
+
+def fixture(game):
+    game.mkdir(parents=True)
+    (game / "skuversion.txt").write_text("GameVersion = 1.67.2.024037")
+    source = Package(str(ROOT / "dist" / ENGINE))
+    entry = source.find(TYPE_S3SA)[0]
+    data = source.read(entry)
+    header = data[:5 + struct.unpack_from("<i", data, 1)[0] * 2] if data[0] > 1 else data[:1]
+    for base in ("scripts", "simcore", "gameplay"):
+        writer = PackageWriter()
+        for idx, path in enumerate(sorted((ROOT / "refs").glob(base + "_*.dll"))):
+            value = s3sa_encode(path.read_bytes())
+            if path.name == "gameplay_02.dll":
+                writer.add(TYPE_S3SA, entry.group, entry.instance, header + value[1:])
+            else:
+                writer.add(TYPE_S3SA, 0, 100 + idx, value)
+        writer.save(str(game / (base + ".package")))
+
+
+def verify(root):
+    app = root / "Чистая папка"
+    app.mkdir()
+    exe = app / "Sims3Coop.exe"
+    shutil.copyfile(ROOT / "release" / exe.name, exe)
+    profile = root / "Новое имя"
+    temp = profile / "Temp"
+    temp.mkdir(parents=True)
+    env = {**os.environ, "PATH": str(Path(os.environ["SystemRoot"]) / "System32"),
+           "TEMP": str(temp), "TMP": str(temp), "USERPROFILE": str(profile),
+           "LOCALAPPDATA": str(profile), "APPDATA": str(profile),
+           "DOTNET_ROOT": str(root / "nodotnet"), "DOTNET_MULTILEVEL_LOOKUP": "0",
+           "PYTHONPATH": "", "PYTHONHOME": ""}
+    for name in ("dotnet", "python"):
+        assert not shutil.which(name, path=env["PATH"])
+    options = dict(cwd=app, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                   encoding="utf-8", errors="replace", env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+
+    def run(*args):
+        prefix = [] if args[0] == "--self-test" else ["--worker"]
+        result = subprocess.run([exe, *prefix, *args], stdin=subprocess.DEVNULL, timeout=90, **options)
+        if result.returncode:
+            raise RuntimeError(f"{args[0]} failed ({result.returncode}): {result.stdout}")
+        print(args[0], "OK", flush=True)
+        return result.stdout
+
+    demo = run("--self-test")
+    assert "PASS:" in demo
+    game = root / "offline-sample/Game/Bin"
+    fixture(game)
+    mods = root / "dummy-profile/Mods"
+    log = run("install-kit", "--game-bin", game, "--mods", mods)
+    assert "Пакеты установлены" in log
+    for name in (SCRIPT, ENGINE):
+        assert digest(mods / "Packages" / name) == digest(ROOT / "dist" / name)
+    local = profile / "Sims3Coop/local"
+    assert any((local / "install-backups").iterdir())
+    inventory = local / "content.json"
+    run("inventory", "--folder", game, "--folder", mods, "--out", inventory)
+    save = root / "Город.sims3"
+    save.mkdir()
+    (save / "Meta.data").write_bytes(b"fixture")
+    (save / "town.nhd").write_bytes(b"mock")
+    inputs = ["--inventory", inventory, "--save", save]
+    room = local / "room"
+    run("create-authority", *inputs, "--allow-shared", "--out", room)
+    roles = [("one", room / "host.json"), ("two", room / "guest.json")]
+    for role, invitation in roles:
+        run("check-room", *inputs, "--player", role, "--invite", invitation)
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = str(sock.getsockname()[1])
+    data = room / "authority"
+    server = subprocess.Popen([exe, "--worker", "authority-server", "--launcher-pipe",
+                               "--config", room / "server.json", "--data", data,
+                               "--bind", "127.0.0.1", "--port", port], stdin=subprocess.PIPE, **options)
+    lines = queue.Queue()
+    def read_log():
+        for line in server.stdout:
+            lines.put(line)
+        lines.put("")
+    thread = threading.Thread(target=read_log, daemon=True)
+    thread.start()
+    try:
+        line = lines.get(timeout=30)
+        if "listening on" not in line:
+            raise RuntimeError("Server startup failed: " + line)
+        for role, invitation in roles:
+            log = run("probe-room", "--player", role, "--host", "127.0.0.1",
+                      "--port", port, "--invite", invitation)
+            assert "разрешена" in log
+    finally:
+        server.stdin.close()
+        code = server.wait(timeout=20)
+        thread.join(timeout=5)
+        server.stdout.close()
+        if code:
+            raise RuntimeError(f"Server exit code {code}")
+    with closing(sqlite3.connect(data / "commands.sqlite3")) as db:
+        assert db.execute("SELECT COUNT(*) FROM metadata WHERE key LIKE 'lease:%'").fetchone()[0] == 0
+    assert list(app.iterdir()) == [exe]
+    print("PASS: isolated EXE, package hashes, invitations, both probes and server shutdown", digest(exe))
+
+
+if __name__ == "__main__":
+    if not __debug__ or sys.platform != "win32":
+        raise RuntimeError("Use Windows Python without -O")
+    (ROOT / "local").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT / "local") as tmp:
+        verify(Path(tmp))

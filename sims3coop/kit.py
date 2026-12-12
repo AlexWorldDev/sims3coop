@@ -4,9 +4,11 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
+import zipfile
 
 from .build import ROOT, extract_references, make_override
 from .install import install
+from .paths import FROZEN
 
 SCRIPT = "Sims3Coop.experimental.package"
 ENGINE = "Sims3Coop.engine-gates.experimental.package"
@@ -24,13 +26,22 @@ def install_kit(game_bin, mods, kit=None):
     for name in (*PATCHER, SCRIPT):
         if digest(kit / name) != hashes[name]:
             raise ValueError("Повреждён файл комплекта " + name)
-    if not shutil.which("dotnet"):
-        raise ValueError("Не найден .NET Runtime x64 версии 6 или новее")
     with tempfile.TemporaryDirectory() as temp:
         stage = Path(temp)
+        runtime = kit / "runtime.zip"
+        if FROZEN or "runtime.zip" in hashes:
+            if digest(runtime) != hashes["runtime.zip"]:
+                raise ValueError("Повреждена встроенная среда сборки")
+            with zipfile.ZipFile(runtime) as archive:
+                archive.extractall(stage / "runtime")
+            dotnet = stage / "runtime" / "dotnet.exe"
+        else:
+            dotnet = shutil.which("dotnet")
+            if not dotnet:
+                raise ValueError("Не найден .NET Runtime x64 версии 6 или новее")
         refs = stage / "refs"
         extract_references(game_bin, refs)
-        built = make_override(game_bin, kit / PATCHER[0], refs, stage, stage)
+        built = make_override(game_bin, kit / PATCHER[0], refs, stage, stage, dotnet=dotnet)
         if digest(built) != hashes[ENGINE]:
             raise ValueError("Игровые библиотеки отличаются от сборки хоста. Пакеты не установлены.")
         shutil.copyfile(kit / SCRIPT, stage / SCRIPT)

@@ -86,14 +86,21 @@ def build_engine_patch(game_bin):
     return make_override(game_bin, patcher, ROOT / "refs", directory, ROOT / "dist")
 
 
-def make_override(game_bin, patcher, refs, directory, dist):
+def make_override(game_bin, patcher, refs, directory, dist, *, dotnet="dotnet"):
     package = Package(str(Path(game_bin) / "gameplay.package"))
+    env = os.environ.copy()
+    if Path(dotnet).is_absolute():
+        home = str(Path(dotnet).parent)
+        env.update(DOTNET_ROOT=home, DOTNET_ROOT_X64=home, DOTNET_MULTILEVEL_LOOKUP="0",
+                   DOTNET_CLI_HOME=str(directory), DOTNET_CLI_TELEMETRY_OPTOUT="1")
     for i, entry in enumerate(package.find(TYPE_S3SA)):
         original = refs / f"gameplay_{i:02}.dll"
         output = directory / f"gameplay_{i:02}.patched.dll"
         if output.exists():
             raise FileExistsError("Previous engine patch exists; select a clean build directory")
-        result = subprocess.run(["dotnet", "--roll-forward", "Major", str(patcher), "patch", str(original), str(output)], capture_output=True, text=True)
+        result = subprocess.run([str(dotnet), "--roll-forward", "Major", str(patcher), "patch", str(original), str(output)],
+                                cwd=directory, env=env, capture_output=True, text=True, errors="replace",
+                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         if result.returncode != 0:
             continue
         writer = PackageWriter()

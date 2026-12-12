@@ -39,6 +39,14 @@ def check_inventory(path, *, expected_roots=None):
     return content_hash(data)
 
 
+def check_save(folder):
+    save = Path(folder)
+    if not (save / "Meta.data").is_file() or not (save / "Meta.data").stat().st_size or not any(
+            p.is_file() and p.stat().st_size for p in save.glob("*.nhd")):
+        raise ValueError("В выбранной папке сохранения нет полных Meta.data и .nhd")
+    return save
+
+
 def verify_player(args):
     invite = json.loads(Path(args.invite).read_text(encoding="utf-8"))
     expected = args.player if args.command == "check-room" else ("one" if args.command == "authority-host" else "two")
@@ -46,10 +54,7 @@ def verify_player(args):
         raise ValueError("Выберите host.json для хоста или guest.json для гостя")
     if len(bytes.fromhex(invite["secret"])) != 32 or len(bytes.fromhex(invite["session"])) != 16:
         raise ValueError("Повреждено приглашение")
-    save = Path(args.save)
-    if not (save / "Meta.data").is_file() or not (save / "Meta.data").stat().st_size or not any(
-            p.is_file() and p.stat().st_size for p in save.glob("*.nhd")):
-        raise ValueError("В выбранной папке сохранения нет полных Meta.data и .nhd")
+    save = check_save(args.save)
     if tree_hash(save) != invite["manifest"]["save_sha256"]:
         raise ValueError("Сохранение отличается от исходной копии хоста")
     if not args.game_version.startswith("1.67.") or args.game_version != invite["manifest"]["game_version"]:
@@ -168,7 +173,7 @@ def parser():
     guest2.add_argument("--invite", required=True)
     guest2.add_argument("--host", default="127.0.0.1")
     guest2.add_argument("--port", type=int, default=37464)
-    for player in (host2, guest2):
+    for player in (host2, guest2, server2):
         player.add_argument("--launcher-pipe", action="store_true", help=argparse.SUPPRESS)
     return p
 
@@ -242,7 +247,7 @@ def main(argv=None):
             print("Роль, приглашение, сохранение и опись совпадают. Сетевое соединение не проверялось.")
         elif args.command == "create-authority":
             from .session_v2 import create_session
-            manifest = make_manifest(args.save, args.game_version, check_inventory(args.inventory))
+            manifest = make_manifest(check_save(args.save), args.game_version, check_inventory(args.inventory))
             roots = json.loads(Path(args.inventory).read_text(encoding="utf-8"))["roots"]
             create_session(manifest, args.out, allow_shared=args.allow_shared, root_hashes=[r["sha256"] for r in roots])
             print("Created server.json and host.json for the host, guest.json for the other player.")
@@ -252,7 +257,9 @@ def main(argv=None):
             config = json.loads(Path(args.config).read_text(encoding="utf-8"))
             if config.get("protocol") != 2 or set(config.get("keys", {})) != {"one", "two"}:
                 raise ValueError("Protocol v2 server configuration required")
-            asyncio.run(AuthoritativeServer(config, args.data).run(args.bind, args.port))
+            async def serve():
+                await AuthoritativeServer(config, args.data).run(args.bind, args.port)
+            asyncio.run(controlled_connection(serve, sys.stdin.buffer.raw) if args.launcher_pipe else serve())
         elif args.command in ("native-info", "authority-host", "authority-join"):
             from .native import NativeHost, NativeRPC
             from .windows import GameMemory
