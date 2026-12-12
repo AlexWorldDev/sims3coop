@@ -12,6 +12,10 @@ class ProtocolError(ValueError):
     pass
 
 
+class SessionBusy(ProtocolError):
+    """A valid command can be tried again in the same world after a barrier."""
+
+
 def canonical(value):
     return json.dumps(value, ensure_ascii=True, separators=(",", ":"),
                       sort_keys=True, allow_nan=False).encode("ascii")

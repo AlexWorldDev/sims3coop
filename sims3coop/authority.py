@@ -2,7 +2,7 @@
 import copy
 import time
 
-from .protocol import ProtocolError
+from .protocol import ProtocolError, SessionBusy
 from .world import REQUEST, integer, text, validate_intent, validate_world
 
 
@@ -91,9 +91,9 @@ class Authority:
 
     def require_ready(self, player):
         if player not in self.peers or not self.available() or not self.mirrors_ready():
-            raise ProtocolError("session is waiting for host or mirror readiness")
+            raise SessionBusy("session is waiting for host or mirror readiness")
         if self.checkpoint and self.checkpoint["stage"] not in ("complete", "failed"):
-            raise ProtocolError("checkpoint barrier blocks gameplay commands")
+            raise SessionBusy("checkpoint barrier blocks gameplay commands")
 
     def submit(self, player, request, epoch, action):
         if not isinstance(request, str) or not REQUEST.fullmatch(request):

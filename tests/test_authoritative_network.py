@@ -5,10 +5,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from sims3coop.authoritative_client import AuthoritativeClient, run_host, run_mirror
+from sims3coop.authoritative_client import AuthoritativeClient, run_host, run_mirror, run_native_guest
 from sims3coop.authoritative_net import AuthoritativeServer
 from sims3coop.checkpoints import restore_archive
-from sims3coop.protocol import ProtocolError
+from sims3coop.protocol import ProtocolError, SessionBusy
 from sims3coop.reference_engine import ReferenceEngine, ReferenceMirror
 from sims3coop.session_v2 import create_session
 
@@ -47,6 +47,68 @@ class NetworkRoom(unittest.IsolatedAsyncioTestCase):
 
 class SharedHouseholdTests(NetworkRoom):
     shared = True
+
+    async def test_slow_save_keeps_both_connections_and_defers_input(self):
+        save = self.engine.save
+        async def slow_save(request):
+            # Longer than both the old 10s mirror wait and 15s TCP timeout.
+            await asyncio.sleep(16)
+            return save(request)
+        self.engine.save = slow_save
+        checkpoint = asyncio.create_task(self.guest.checkpoint("slow-save", timeout=30))
+        await self.guest.wait_world(lambda v: (v["checkpoint"] or {}).get("stage") == "saving")
+        route = {"kind": "go_here", "actor": "1001", "position": [3, 0, 5]}
+        click = asyncio.create_task(self.guest.intent(route, timeout=30))
+        await asyncio.sleep(1)
+        self.assertEqual(self.engine.executions, 0)
+        self.assertEqual((await checkpoint)["stage"], "complete")
+        self.assertEqual((await click)["status"], "completed")
+        self.assertEqual(self.engine.executions, 1)
+        self.assertFalse(self.mirror_task.done())
+
+    async def test_retry_after_busy_and_lost_reply_keeps_original_click_order(self):
+        self.engine.capabilities = [*self.engine.capabilities, "presentation-sacs-v1"]
+        await self.guest.wait_world(lambda v: "presentation-sacs-v1" in v["capabilities"])
+        self.mirror_task.cancel()
+        await asyncio.gather(self.mirror_task, return_exceptions=True)
+        class Inputs:
+            epoch = None
+            def __init__(self):
+                self.rpc = self
+                self.done = asyncio.Event()
+                self.acked = []
+            async def apply(self, world, revision):
+                self.epoch = world["epoch"]
+            async def call(self, operation, **kwargs):
+                return "-1"
+            async def inputs(self):
+                return [(seq, {"kind":"go_here", "actor":"1001", "position":[seq,0,1]})
+                        for seq in (1, 2) if seq not in self.acked]
+            async def ack_input(self, seq):
+                self.acked.append(seq)
+                if len(self.acked) == 2:
+                    self.done.set()
+        inputs = Inputs()
+        attempts = []
+        submit = self.server.authority.submit
+        def busy_once(player, request, epoch, action):
+            attempts.append(request)
+            if len(attempts) == 1:
+                raise SessionBusy("saving")
+            return submit(player, request, epoch, action)
+        self.server.authority.submit = busy_once
+        intent = self.guest.intent
+        async def lose_reply(*args, **kwargs):
+            result = await intent(*args, **kwargs)
+            if len(attempts) == 2:
+                raise TimeoutError("reply lost")
+            return result
+        self.guest.intent = lose_reply
+        self.mirror_task = asyncio.create_task(run_native_guest(self.guest, inputs))
+        await asyncio.wait_for(inputs.done.wait(), 10)
+        self.assertEqual(inputs.acked, [1, 2])
+        self.assertEqual(attempts, ["guest-synthetic-world-1-1"] * 3 + ["guest-synthetic-world-1-2"])
+        self.assertEqual(self.engine.executions, 2)
 
     async def test_same_sim_concurrent_routes_switching_retries_and_cancellation(self):
         sims = self.engine.world["sims"]

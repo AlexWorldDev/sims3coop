@@ -5,15 +5,22 @@ import inspect
 import logging
 from pathlib import Path
 import secrets
+import time
 
 from .checkpoints import make_archive
 from .client import connect
-from .protocol import ProtocolError
+from .protocol import ProtocolError, SessionBusy
 from .transfer import receive_message, send_message
 
 
 async def resolve(value):
     return await value if inspect.isawaitable(value) else value
+
+
+def gameplay_ready(view):
+    barrier = view.get("checkpoint") if view else None
+    return bool(view and view.get("world") and view["status"] == "ready"
+                and (not barrier or barrier["stage"] in ("complete", "failed")))
 
 
 class AuthoritativeClient:
@@ -26,6 +33,7 @@ class AuthoritativeClient:
         self.rejections = {}
         self.error = None
         self.result_cursor = 0
+        self.last_send = time.monotonic()
         self.receiver = asyncio.create_task(self.receive())
 
     @classmethod
@@ -39,6 +47,7 @@ class AuthoritativeClient:
         self.check()
         async with self.lock:
             await send_message(self.channel, body)
+            self.last_send = time.monotonic()
 
     def check(self):
         if self.error:
@@ -70,12 +79,18 @@ class AuthoritativeClient:
                     if cursor > self.result_cursor:
                         await self.send({"type": "results_ack", "serial": cursor})
                         self.result_cursor = cursor
+                    # The simulation can be blocked on a slow native save.
+                    # Keep TCP alive without acknowledging an unapplied frame.
+                    if time.monotonic() - self.last_send >= 4:
+                        await self.send({"type": "ping"})
                     self.changed.set()
                 elif kind == "rejected":
-                    self.rejections[body.get("request")] = body["message"]
                     future = self.requests.get(body.get("request"))
                     if future and not future.done():
-                        future.set_exception(ProtocolError(body["message"]))
+                        error_type = SessionBusy if body.get("retryable") is True else ProtocolError
+                        future.set_exception(error_type(body["message"]))
+                    elif body.get("request") is not None:
+                        self.rejections[body["request"]] = body["message"]
                     self.changed.set()
                 elif kind == "download_chunk":
                     future = self.downloads.get((body["id"], body["offset"]))
@@ -110,8 +125,10 @@ class AuthoritativeClient:
     async def applied(self, view):
         await self.send({"type": "applied", "epoch": view["world"]["epoch"], "revision": view["revision"]})
 
-    async def intent(self, action, request=None, timeout=15):
-        view = await self.wait_world(lambda v: v["status"] == "ready")
+    async def intent(self, action, request=None, timeout=15, *, expected_epoch=None):
+        view = await self.wait_world(gameplay_ready, timeout=timeout)
+        if expected_epoch is not None and view["world"]["epoch"] != expected_epoch:
+            raise ProtocolError("host world changed before input submission")
         request = request or secrets.token_hex(16)
         if request in self.requests:
             raise ValueError("intent already pending on this client")
@@ -194,7 +211,7 @@ async def run_host(client, engine, folder):
                 await resolve(engine.speed(target_speed))
                 speed = target_speed
             if view:
-                if view["status"] == "ready" and hasattr(engine, "poll_speed"):
+                if gameplay_ready(view) and hasattr(engine, "poll_speed"):
                     vote = await engine.poll_speed()
                     if vote is not None:
                         await client.vote_speed(vote)
@@ -232,7 +249,7 @@ async def run_host(client, engine, folder):
 async def run_mirror(client, mirror):
     last = -1
     while True:
-        view = await client.wait_world(lambda v: v["revision"] != last and bool(v["world"]))
+        view = await client.wait_world(lambda v: v["revision"] != last and bool(v["world"]), timeout=None)
         await resolve(mirror.apply(view["world"], view["revision"]))
         # Native implementations may only acknowledge once ALL required fields applied.
         await client.applied(view)
@@ -243,7 +260,7 @@ async def run_native_guest(client, mirror):
     async def apply_worlds():
         last = -1
         while True:
-            view = await client.wait_world(lambda v: v["revision"] != last and bool(v["world"]))
+            view = await client.wait_world(lambda v: v["revision"] != last and bool(v["world"]), timeout=None)
             if "presentation-sacs-v1" not in view["capabilities"]:
                 raise ProtocolError("host has no native presentation stream adapter")
             await mirror.apply(view["world"], view["revision"])
@@ -255,20 +272,32 @@ async def run_native_guest(client, mirror):
             await asyncio.sleep(0.05)
         while True:
             client.check()
-            if client.latest and client.latest["status"] == "ready":
-                vote = int(await mirror.rpc.call("poll_speed"))
-                if vote >= 0:
-                    await client.vote_speed(vote)
-                    await mirror.rpc.call("ack_speed", [vote])
+            if not gameplay_ready(client.latest):
+                await asyncio.sleep(0.1)
+                continue
+            vote = int(await mirror.rpc.call("poll_speed"))
+            if vote >= 0:
+                await client.vote_speed(vote)
+                await mirror.rpc.call("ack_speed", [vote])
             for sequence, action in await mirror.inputs():
+                if not gameplay_ready(client.latest):
+                    break
                 # Stable across retries/reconnects in the same loaded guest world.
                 request = "guest-" + mirror.rpc.epoch + "-" + str(sequence)
                 try:
-                    result = await client.intent(action, request=request)
+                    result = await client.intent(action, request=request, expected_epoch=mirror.epoch)
                     if result["status"] != "completed":
                         logging.getLogger("sims3coop").warning("Host refused input %s: %s", sequence, result["result"])
+                except (SessionBusy, TimeoutError):
+                    # The next poll starts at this same unacknowledged input.
+                    # Do not let a later click overtake it or mint a new ID.
+                    client.check()
+                    await asyncio.sleep(0.25)
+                    break
                 except ProtocolError as exc:
                     client.check()  # a broken channel must not acknowledge unknown outcomes
+                    if client.latest["world"]["epoch"] != mirror.epoch:
+                        raise
                     logging.getLogger("sims3coop").warning("Input %s rejected: %s", sequence, exc)
                 await mirror.ack_input(sequence)
             await asyncio.sleep(0.05)

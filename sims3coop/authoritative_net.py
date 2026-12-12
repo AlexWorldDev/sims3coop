@@ -11,7 +11,7 @@ import time
 from .authority import Authority
 from .checkpoints import CheckpointStore
 from .journal import Journal
-from .protocol import Channel, ProtocolError, mac, read_json, write_json
+from .protocol import Channel, ProtocolError, SessionBusy, mac, read_json, write_json
 from .session import fingerprint
 from .transfer import receive_message, send_message
 
@@ -91,7 +91,8 @@ class AuthoritativeServer:
                         command = self.authority.submit(player, body["request"], body["epoch"], body["action"])
                         replies.put_nowait({"type": "accepted", "command": command})
                     except ProtocolError as exc:
-                        replies.put_nowait({"type": "rejected", "request": body.get("request"), "message": str(exc)})
+                        replies.put_nowait({"type": "rejected", "request": body.get("request"),
+                                             "retryable": isinstance(exc, SessionBusy), "message": str(exc)})
                 elif kind == "outcome":
                     self.authority.outcome(player, body["serial"], body["epoch"], body["status"], body["result"])
                 elif kind == "speed":
