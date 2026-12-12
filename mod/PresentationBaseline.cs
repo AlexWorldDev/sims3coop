@@ -114,10 +114,22 @@ namespace Sims3Coop
                 DriverImage image = pair.Value;
                 GameObject host = ((ObjectGuid)image.Acquire.Args[1]).ObjectFromId<GameObject>();
                 if (host == null || host.HasBeenDestroyed) { deadDrivers.Add(pair.Key); continue; }
-                output.Append("B\t").Append(EncodeCall(++sequence, image.Acquire)).Append('\n');
-                foreach (VisualCall actor in image.Actors.Values) output.Append("B\t").Append(EncodeCall(++sequence, actor)).Append('\n');
-                foreach (VisualCall param in image.Parameters.Values) output.Append("B\t").Append(EncodeCall(++sequence, param)).Append('\n');
-                foreach (VisualCall state in image.States.Values) output.Append("B\t").Append(EncodeCall(++sequence, state)).Append('\n');
+                int start = output.Length;
+                long previous = sequence;
+                try
+                {
+                    output.Append("B\t").Append(EncodeCall(++sequence, image.Acquire)).Append('\n');
+                    foreach (VisualCall actor in image.Actors.Values) output.Append("B\t").Append(EncodeCall(++sequence, actor)).Append('\n');
+                    foreach (VisualCall param in image.Parameters.Values) output.Append("B\t").Append(EncodeCall(++sequence, param)).Append('\n');
+                    foreach (VisualCall state in image.States.Values) output.Append("B\t").Append(EncodeCall(++sequence, state)).Append('\n');
+                }
+                catch (MissingVisualBinding)
+                {
+                    // Do not publish a machine without all its actors. It may
+                    // become valid again after the next SetActor callback.
+                    output.Length = start;
+                    sequence = previous;
+                }
             }
             foreach (uint driver in deadDrivers) DriverImages.Remove(driver);
             List<string> deadDirect = new List<string>();

@@ -238,13 +238,22 @@ namespace Sims3Coop
                         if (!object.Equals(property.GetValue(obj, null), value)) property.SetValue(obj, value, null);
                     }
                 }
-                if (!sPresentationReady || sVisualApplied < visualFloor)
+                bool rebuild = !sPresentationReady || sVisualApplied < visualFloor;
+                if (!rebuild)
                 {
+                    try
+                    {
+                        foreach (string line in lines) if (line.StartsWith("V\t")) ApplyVisual(line.Split('\t'));
+                    }
+                    catch (MissingVisualBinding) { rebuild = true; }
+                }
+                if (rebuild)
+                {
+                    sPresentationReady = false;
                     ResetReplayPresentation();
                     foreach (string line in lines) if (line.StartsWith("B\t")) ApplyVisual(line.Split('\t'));
                     sVisualApplied = visualHead; sPresentationReady = true;
                 }
-                else foreach (string line in lines) if (line.StartsWith("V\t")) ApplyVisual(line.Split('\t'));
                 if (sVisualApplied != visualHead) throw new InvalidOperationException("Incomplete presentation window");
                 List<string> removed = new List<string>();
                 if (!sObjectDelta)

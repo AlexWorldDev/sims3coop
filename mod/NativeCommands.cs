@@ -207,6 +207,18 @@ namespace Sims3Coop
             }
             Sim actor = NativeActor(p[1], p[0]);
             if (actor.InteractionQueue == null) throw new InvalidOperationException("Actor has no native queue");
+            if (op == "describe_queue")
+            {
+                StringBuilder rows = new StringBuilder();
+                foreach (InteractionInstance item in actor.InteractionQueue.InteractionList)
+                {
+                    rows.Append(item.Id.ToString(Inv)).Append(' ').Append(item.GetType().Name);
+                    Terrain.GoHere route = item as Terrain.GoHere;
+                    if (route != null) rows.Append(' ').Append(route.GetPriority().Level).Append(' ').Append(F(route.GetPriority().Value)).Append(" flags=").Append(RouteFlags(route).ToString("X", Inv));
+                    rows.Append('\n');
+                }
+                return rows.ToString();
+            }
             if (op == "cancel")
             {
                 ulong iid = ulong.Parse(p[2], Inv);
@@ -222,7 +234,16 @@ namespace Sims3Coop
                     new InteractionPriority(InteractionPriorityLevel.UserDirected), false, true) as Terrain.GoHere;
                 if (instance == null) throw new InvalidOperationException("Native GoHere unavailable");
                 instance.SetDestination(position, false);
-                if (!actor.InteractionQueue.Add(instance)) throw new InvalidOperationException("Native route rejected by queue");
+                Terrain.GoHere previous = sSubmittedRoute;
+                sSubmittedRoute = instance;
+                try
+                {
+                    // Normalize only the ordinary GoHere priority. The game
+                    // assigns special priorities during emergencies.
+                    HostQueueGate(instance);
+                    if (!actor.InteractionQueue.Add(instance)) throw new InvalidOperationException("Native route rejected by queue");
+                }
+                finally { sSubmittedRoute = previous; }
                 return instance.Id.ToString(Inv);
             }
             if (op == "menu" || op == "interact")

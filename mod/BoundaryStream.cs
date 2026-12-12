@@ -14,6 +14,9 @@ namespace Sims3Coop
         private static readonly Dictionary<uint, uint> ReplayDrivers = new Dictionary<uint, uint>();
         private static long sVisualSequence, sVisualApplied;
         private static string sVisualFault;
+        // A prop may be disposed between a native callback and the next
+        // snapshot. It has no valid peer. Never send its raw runtime ID.
+        private sealed class MissingVisualBinding : Exception { }
         private static readonly string[] SacsWrites = new string[] { "ReleaseDriver", "SetActor", "SetParam", "EnterState", "RequestState", "Interrupt", "Pause", "Continue", "StopAllAnimation", "SetRig", "SetClipInterruptible" };
         private static readonly string[] AnimationWrites = new string[] { "SetBonePosition", "SetBoneTimeRotation", "CreateTransformController", "CreateTimeController", "PlayAnimation", "StartPose", "StopAllAnimation", "ForceAnimation", "PlayProcedurallyMotionAccumulatedAnimation", "EnableDisableForceDiscontinuousOnParenting", "EnableDisableLargeAnimalEvalNode", "EnableDisableScubaDivingMode", "SetLookAtsHidden" };
 
@@ -68,7 +71,13 @@ namespace Sims3Coop
                 foreach (object value in arguments) line.Append('\t').Append(B64(EncodeVisual(value)));
                 VisualTape.Add(line.ToString());
             }
-            catch (Exception ex) { sVisualFault = "Unsupported presentation value: " + ex.GetType().Name; }
+            catch (MissingVisualBinding)
+            {
+                // Sequence already advanced. Leave a gap below the next
+                // window so guests restore the current live baseline once.
+                VisualTape.Clear();
+            }
+            catch (Exception ex) { sVisualFault = "Unsupported presentation value in " + method + ": " + ex.Message; }
         }
 
         private static string EncodeVisual(object value)
@@ -79,7 +88,7 @@ namespace Sims3Coop
                 ObjectGuid guid = (ObjectGuid)value;
                 if (guid.Value == 0) return "g:0";
                 GameObject obj = guid.ObjectFromId<GameObject>();
-                if (obj == null) throw new InvalidOperationException("Animation object is not in the object catalog");
+                if (obj == null || obj.HasBeenDestroyed) throw new MissingVisualBinding();
                 return "g:" + NativeObjectId(obj);
             }
             if (value is ResourceKey)
@@ -100,7 +109,12 @@ namespace Sims3Coop
         {
             string value = token.Substring(2);
             if (token.StartsWith("n:")) return null;
-            if (token.StartsWith("g:")) return value == "0" ? new ObjectGuid(0) : NativeTarget(value).ObjectId;
+            if (token.StartsWith("g:"))
+            {
+                if (value == "0") return new ObjectGuid(0);
+                try { return NativeTarget(value).ObjectId; }
+                catch (InvalidOperationException) { throw new MissingVisualBinding(); }
+            }
             if (token.StartsWith("r:")) { string[] p = value.Split(','); return new ResourceKey(ulong.Parse(p[0], Inv), uint.Parse(p[1], Inv), uint.Parse(p[2], Inv)); }
             if (token.StartsWith("v:")) return NativeVector(value.Split(','), 0);
             if (token.StartsWith("s:")) return Encoding.UTF8.GetString(Convert.FromBase64String(value));
@@ -170,7 +184,7 @@ namespace Sims3Coop
         private static uint ReplayDriver(uint host)
         {
             uint result;
-            if (!ReplayDrivers.TryGetValue(host, out result)) throw new InvalidOperationException("State machine driver not bound");
+            if (!ReplayDrivers.TryGetValue(host, out result)) throw new MissingVisualBinding();
             return result;
         }
     }

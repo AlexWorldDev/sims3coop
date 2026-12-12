@@ -221,7 +221,7 @@ namespace Sims3.Gameplay.Core
         public class RouteDefinition : Sims3.Gameplay.Interactions.InteractionDefinition
         {
             public override Sims3.Gameplay.Interactions.InteractionInstance CreateInstance(Sims3.Gameplay.Abstracts.GameObject target, Sims3.Gameplay.Actors.Sim actor, Sims3.Gameplay.Autonomy.InteractionPriority priority, bool a, bool b)
-            { return new GoHere { Id = Next(), InteractionDefinition = this, InstanceActor=actor, Target=target, mFlags=b ? 0x40 : 0 }; }
+            { return new GoHere { Id = Next(), InteractionDefinition = this, InstanceActor=actor, Target=target }; }
         }
     }
     public static class LotManager { public static List<Sims3.Gameplay.Actors.Sim> Actors = new List<Sims3.Gameplay.Actors.Sim>(); }
@@ -503,13 +503,13 @@ internal static class SyntheticGame
                     var point=new Sims3.SimIFace.Vector3(111,0,222);
                     var definition=Sims3.Gameplay.Core.Terrain.GoHere.GetSingleton(actor,point);
                     var entry=(Sims3.Gameplay.Core.Terrain.GoHere)definition.CreateInstance(Sims3.Gameplay.Core.Terrain.Singleton,actor,new Sims3.Gameplay.Autonomy.InteractionPriority(Sims3.Gameplay.Autonomy.InteractionPriorityLevel.UserDirected),false,true);
-                    entry.SetDestination(point,false); actor.InteractionQueue.Add(entry);
+                    entry.mFlags=0x40; entry.SetDestination(point,false); actor.InteractionQueue.Add(entry);
                 }
                 if(command=="click-route")
                 {
                     var definition=Sims3.Gameplay.Core.Terrain.GoHere.GetSingleton(one,new Sims3.SimIFace.Vector3(4500,0,700));
                     var entry=(Sims3.Gameplay.Core.Terrain.GoHere)definition.CreateInstance(Sims3.Gameplay.Core.Terrain.Singleton,one,new Sims3.Gameplay.Autonomy.InteractionPriority(Sims3.Gameplay.Autonomy.InteractionPriorityLevel.UserDirected),false,true);
-                    entry.SetDestination(new Sims3.SimIFace.Vector3(4500,0,700),false); one.InteractionQueue.Add(entry);
+                    entry.mFlags=0x40; entry.SetDestination(new Sims3.SimIFace.Vector3(4500,0,700),false); one.InteractionQueue.Add(entry);
                 }
                 if(command=="visual")
                 {
@@ -518,6 +518,10 @@ internal static class SyntheticGame
                     proxy.SetActor(driver,7,one.ObjectId); proxy.SetParam(driver,8,"test"); proxy.EnterState(driver,7,9);
                     Sims3.SimIFace.Animation.Current.PlayAnimation(one.ObjectId,0,new Sims3.SimIFace.ResourceKey(99,88,0),1,false);
                 }
+                if(command=="visual-expired")
+                    Sims3.SimIFace.Animation.Current.StopAllAnimation(new Sims3.SimIFace.ObjectGuid(999999));
+                if(command=="visual-unbound")
+                    Sims3.SimIFace.SacsProxy.Current.SetParam(999999,8,"old");
                 if(command=="visual-burst")
                 {
                     var proxy=Sims3.SimIFace.SacsProxy.Current;

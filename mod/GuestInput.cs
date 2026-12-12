@@ -99,12 +99,20 @@ namespace Sims3Coop
             }
         }
 
+        // CreateInstance does not run the pie menu's click handler. Only the
+        // exact route being submitted by the host RPC has that provenance.
+        private static Terrain.GoHere sSubmittedRoute;
+        private static int RouteFlags(Terrain.GoHere route)
+        {
+            FieldInfo flags = typeof(InteractionInstance).GetField("mFlags", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            return flags == null ? 0 : Convert.ToInt32(flags.GetValue(route));
+        }
+
         private static bool DirectedRoute(object candidate)
         {
             Terrain.GoHere route = candidate as Terrain.GoHere;
             if (route == null || route.GetPriority().Level != InteractionPriorityLevel.UserDirected) return false;
-            FieldInfo flags = typeof(InteractionInstance).GetField("mFlags", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            return flags != null && (Convert.ToInt32(flags.GetValue(route)) & 0x48) == 0x40;
+            return Object.ReferenceEquals(route, sSubmittedRoute) || (RouteFlags(route) & 0x48) == 0x40;
         }
 
         // GoHere.Init lowers the priority by one and ShouldReplace coalesces
