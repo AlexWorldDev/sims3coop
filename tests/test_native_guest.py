@@ -189,6 +189,7 @@ class NativeGuestTests(unittest.TestCase):
             world = await host.capture()
             guest = NativeGuest(self.memories[1])
             await guest.apply(world, 1)
+            self.assertEqual((await guest.backend.capture())["objects"][0]["identity"], world["objects"][0]["identity"])
             self.command(1, "click-route")
             await asyncio.sleep(0.35)
             intents = await guest.inputs()
@@ -226,6 +227,7 @@ class NativeGuestTests(unittest.TestCase):
             world = await host.capture()
             self.assertEqual(world["objects"][0]["id"], "o:9999")
             await guest.apply(world, 5)
+            self.assertEqual((await guest.backend.capture())["objects"][0]["identity"], world["objects"][0]["identity"])
         asyncio.run(scenario())
 
     def test_guest_inventory_gates_and_reconnect_reuse_existing_object_aliases(self):
@@ -278,7 +280,7 @@ class NativeGuestTests(unittest.TestCase):
             world = await host.capture()
             self.assertEqual(world["attachments"], [{"child": "1001", "parent": "o:9001", "slot": 9, "bone": False}])
             await guest.apply(world, 2)
-            self.assertEqual((await guest.backend.capture())["attachments"], world["attachments"])
+            self.assertCountEqual((await guest.backend.capture())["attachments"], world["attachments"])
             self.command(0, "sim-unslot")
             await asyncio.sleep(0.35)
             await guest.apply(await host.capture(), 3)
@@ -303,6 +305,31 @@ class NativeGuestTests(unittest.TestCase):
             self.assertEqual(world["presentation_baseline"], [])
             await guest.apply(world, 3)
             self.assertEqual((await guest.backend.capture())["objects"], [])
+        asyncio.run(scenario())
+
+    def test_multiple_sims_share_nonoccupying_slot_and_occupancy_changes(self):
+        async def scenario():
+            host = NativeHost(self.memories[0], self.root / "saves")
+            await host.initialize()
+            guest = NativeGuest(self.memories[1])
+            await guest.apply(await host.capture(), 1)
+            self.command(0, "sims-shared-slot")
+            await asyncio.sleep(0.35)
+            world = await host.capture()
+            self.assertEqual(len(world["attachments"]), 2)
+            self.assertTrue(all(a.get("occupy") is False for a in world["attachments"]))
+            await guest.apply(world, 2)
+            self.assertCountEqual((await guest.backend.capture())["attachments"], world["attachments"])
+            self.command(0, "sim-slot")
+            await asyncio.sleep(0.35)
+            world = await host.capture()
+            self.assertEqual(sum(a.get("occupy", True) for a in world["attachments"]), 1)
+            await guest.apply(world, 3)
+            self.assertCountEqual((await guest.backend.capture())["attachments"], world["attachments"])
+            self.command(0, "sims-unslot")
+            await asyncio.sleep(0.35)
+            await guest.apply(await host.capture(), 4)
+            self.assertEqual((await guest.backend.capture())["attachments"], [])
         asyncio.run(scenario())
 
     def test_long_idle_control_traffic_does_not_exhaust_gameplay_outcome_cache(self):

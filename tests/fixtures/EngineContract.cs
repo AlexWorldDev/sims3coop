@@ -87,6 +87,8 @@ namespace Sims3.Gameplay.Utilities
 namespace Sims3.SimIFace
 {
     [AttributeUsage(AttributeTargets.All)] public sealed class TunableAttribute : Attribute { }
+    [AttributeUsage(AttributeTargets.All)] public sealed class PersistableAttribute : Attribute { }
+    [AttributeUsage(AttributeTargets.Field)] public sealed class PersistableStaticAttribute : Attribute { }
     public struct Vector3
     {
         public float x, y, z;
@@ -109,18 +111,20 @@ namespace Sims3.SimIFace
     public enum Slot : uint { Hand=7, Surface=11 }
     public static class Slots
     {
-        private class Placement { public ulong Parent; public uint Slot; }
+        private class Placement { public ulong Parent; public uint Slot; public bool Occupy; }
         private static Dictionary<ulong,Placement> values=new Dictionary<ulong,Placement>();
         public static ObjectGuid GetParentId(ObjectGuid obj) { return new ObjectGuid(values.ContainsKey(obj.Value) ? values[obj.Value].Parent : 0); }
         public static Slot GetParentSlot(ObjectGuid obj,ref bool bone) { bone=false; return (Slot)(values.ContainsKey(obj.Value) ? values[obj.Value].Slot : 0); }
         public static Slot[] GetContainmentSlotNames(ObjectGuid parent)
         { var slots=new List<Slot>(); foreach(var p in values.Values) if(p.Parent==parent.Value) slots.Add((Slot)p.Slot); return slots.ToArray(); }
         public static ObjectGuid GetContainedObject(ObjectGuid parent,uint slot)
-        { foreach(var p in values) if(p.Value.Parent==parent.Value && p.Value.Slot==slot) return new ObjectGuid(p.Key); return new ObjectGuid(0); }
+        { foreach(var p in values) if(p.Value.Parent==parent.Value && p.Value.Slot==slot && p.Value.Occupy) return new ObjectGuid(p.Key); return new ObjectGuid(0); }
+        public static ObjectGuid[] GetChildren(ObjectGuid parent,Slot slot)
+        { var result=new List<ObjectGuid>(); foreach(var p in values) if(p.Value.Parent==parent.Value && p.Value.Slot==(uint)slot) result.Add(new ObjectGuid(p.Key)); return result.ToArray(); }
         public static int AttachToSlot(ObjectGuid child,ObjectGuid parent,uint slot,bool occupy,bool force)
-        { foreach(var p in values) if(p.Key!=child.Value && p.Value.Parent==parent.Value && p.Value.Slot==slot) return 1;
+        { foreach(var p in values) if(occupy && p.Value.Occupy && p.Key!=child.Value && p.Value.Parent==parent.Value && p.Value.Slot==slot) return 1;
           var obj=child.ObjectFromId<Sims3.Gameplay.Abstracts.GameObject>(); if(obj==null || obj.InInventory) return 2;
-          values[child.Value]=new Placement { Parent=parent.Value, Slot=slot }; return 0; }
+          values[child.Value]=new Placement { Parent=parent.Value, Slot=slot, Occupy=occupy }; return 0; }
         public static void DetachFromSlot(ObjectGuid obj) { values.Remove(obj.Value); }
     }
     public static class Gameflow { public enum GameSpeed { Pause, Normal, Double, Triple } }
@@ -510,6 +514,10 @@ internal static class SyntheticGame
                     Console.WriteLine("OBJECTS:done");
                 }
                 if(command=="sim-slot") Sims3.SimIFace.Slots.AttachToSlot(one.ObjectId,lamp.ObjectId,9,true,false);
+                if(command=="sims-shared-slot")
+                { Sims3.SimIFace.Slots.AttachToSlot(one.ObjectId,lamp.ObjectId,9,false,false); Sims3.SimIFace.Slots.AttachToSlot(two.ObjectId,lamp.ObjectId,9,false,false); }
+                if(command=="sims-unslot")
+                { Sims3.SimIFace.Slots.DetachFromSlot(one.ObjectId); Sims3.SimIFace.Slots.DetachFromSlot(two.ObjectId); }
                 if(command=="sim-unslot") Sims3.SimIFace.Slots.DetachFromSlot(one.ObjectId);
                 if(command=="idle-burst")
                 {

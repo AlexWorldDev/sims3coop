@@ -24,16 +24,20 @@ def containment_graph(sims, objects, containers, attachments):
         if not isinstance(attachment, dict):
             raise ProtocolError("invalid attachment record")
         child, parent, slot, bone = (attachment.get(k) for k in ("child", "parent", "slot", "bone"))
+        occupy = attachment.get("occupy", True)
         if not isinstance(child, str) or not isinstance(parent, str) or child not in entities or parent not in entities or child == parent or child in owners:
             raise ProtocolError("attachment has an unknown or multiply owned entity")
-        if type(slot) is not int or not 0 <= slot <= 0xFFFFFFFF or type(bone) is not bool:
+        if type(slot) is not int or not 0 <= slot <= 0xFFFFFFFF or type(bone) is not bool or type(occupy) is not bool:
             raise ProtocolError("invalid attachment slot")
         key = (parent, slot, bone)
-        if key in occupied:
+        if occupy and key in occupied:
             raise ProtocolError("attachment slot has two occupants")
-        occupied.add(key)
+        if occupy:
+            occupied.add(key)
         owners[child] = parent
         positions[child] = {"kind": "slot", "parent": parent, "slot": slot, "bone": bone}
+        if not occupy:
+            positions[child]["occupy"] = False
     # Iterative graph walk also covers cycles crossing inventories and slots.
     depths = {}
     for entity in entities:

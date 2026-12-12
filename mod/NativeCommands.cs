@@ -145,6 +145,18 @@ namespace Sims3Coop
                 sNativeRole = p[0]; if (sNativeRole != "off") ConfigureSpeedCapture(); Release(); return sNativeRole;
             }
             if (Household.ActiveHousehold == null) throw new InvalidOperationException("Select an active household first");
+            if (op == "describe_object")
+            {
+                if (p.Length != 1) throw new InvalidOperationException("One object identity required");
+                GameObject obj = NativeTarget(p[0]);
+                ObjectGuid parent = Slots.GetParentId(obj.ObjectId);
+                GameObject owner = parent.IsValid ? parent.ObjectFromId<GameObject>() : null;
+                bool bone = false;
+                Slot slot = parent.IsValid ? Slots.GetParentSlot(obj.ObjectId, ref bone) : (Slot)0;
+                return "type=" + obj.GetType().FullName + "\tnative_id=" + obj.ObjectId.Value.ToString(Inv) +
+                    "\tparent_type=" + (owner == null ? "" : owner.GetType().FullName) + "\tslot=" + slot.ToString() +
+                    "\toccupant=" + (parent.IsValid && !bone ? Slots.GetContainedObject(parent, (uint)slot).Value.ToString(Inv) : "0");
+            }
             if (op == "poll_speed") return sSpeedVote.ToString(Inv);
             if (op == "ack_speed") { if (sSpeedVote == int.Parse(p[0], Inv)) sSpeedVote = -1; return "acked"; }
             if (op == "poll_input") { if (sNativeRole != "guest") throw new InvalidOperationException("Guest role required"); return PollGuestInput(); }
@@ -275,7 +287,8 @@ namespace Sims3Coop
                 ResourceKey key = obj.GetResourceKey();
                 output.Append("O\t").Append(NativeObjectId(obj)).Append('\t').Append(B64(key.InstanceId.ToString(Inv) + "," + key.TypeId.ToString(Inv) + "," + key.GroupId.ToString(Inv))).Append('\t').Append(obj.LotCurrent == null ? "0" : obj.LotCurrent.LotId.ToString(Inv)).Append('\t')
                     .Append(F(pos.x)).Append('\t').Append(F(pos.y)).Append('\t').Append(F(pos.z)).Append('\t').Append(obj.Charred ? "1" : "0").Append('\t').Append(obj.InInventory ? "1" : "0")
-                    .Append('\t').Append(F(obj.ForwardVector.x)).Append('\t').Append(F(obj.ForwardVector.y)).Append('\t').Append(F(obj.ForwardVector.z)).Append('\n');
+                    .Append('\t').Append(F(obj.ForwardVector.x)).Append('\t').Append(F(obj.ForwardVector.y)).Append('\t').Append(F(obj.ForwardVector.z))
+                    .Append('\t').Append(ObjectIdentity(obj)).Append('\t').Append(B64(obj.GetType().FullName)).Append('\n');
                 CaptureObjectScalars(output, obj);
                 if (output.Length > 8 * 1024 * 1024) throw new InvalidOperationException("Native world snapshot too large");
             }
@@ -294,6 +307,7 @@ namespace Sims3Coop
             if (Responder.Instance == null || Responder.Instance.OptionsModel == null || !Responder.Instance.OptionsModel.CanSaveGame())
                 throw new InvalidOperationException("Native game cannot save in its current state");
             string name = "Coop_" + id + ".sims3";
+            PrimeObjectIdentities();
             IOptionsModel model = Responder.Instance.OptionsModel;
             if (model.SaveGameInProgress) throw new InvalidOperationException("Another game save is in progress");
             string previousName = model.SaveName;

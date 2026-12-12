@@ -54,6 +54,7 @@ namespace Sims3Coop
             PutInt(36, Mailbox.Length);
             sEpoch = DateTime.UtcNow.Ticks;
             ResetNative();
+            LoadObjectIdentities();
             ResetBulk();
             Buffer.BlockCopy(BitConverter.GetBytes(sEpoch), 0, Mailbox, 48, 8);
             sTick = sOutSeq = sInSeq = sMissing = 0;
@@ -69,6 +70,7 @@ namespace Sims3Coop
             try { Release(); ResetNative(); ForgetPresentation(sender, e); }
             finally
             {
+                ForgetObjectIdentities();
                 // Invalidate all IPC headers, including an already attached companion.
                 Array.Clear(Mailbox, 0, Mailbox.Length);
                 Array.Clear(ExportFrame, 0, 64);

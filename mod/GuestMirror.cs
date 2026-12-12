@@ -82,6 +82,7 @@ namespace Sims3Coop
             Dictionary<string, List<Sims3.UI.Hud.IInteractionInstance>> queues = ParseHudQueues(lines);
             long visualFloor = -1, visualHead = -1;
             Dictionary<string, bool> objects = new Dictionary<string, bool>();
+            Dictionary<string, bool> identities = new Dictionary<string, bool>();
             // Validate identities, numbers and available bindings before touching live state.
             foreach (string line in lines)
             {
@@ -97,6 +98,13 @@ namespace Sims3Coop
                 if (f[0] == "S") { NativeActor(f[1], f[2]); NativeVector(f, 4); }
                 else if (f[0] == "O")
                 {
+                    if (f.Length != 9 && f.Length != 12 && f.Length != 13 && f.Length != 14) throw new InvalidOperationException("Invalid object frame");
+                    if (f.Length >= 13 && !ValidObjectIdentity(f[12])) throw new InvalidOperationException("Invalid object identity");
+                    if (f.Length >= 13)
+                    {
+                        if (identities.ContainsKey(f[12])) throw new InvalidOperationException("Duplicate object identity");
+                        identities.Add(f[12], true);
+                    }
                     if (objects.ContainsKey(f[1])) throw new InvalidOperationException("Duplicate mirror object");
                     objects.Add(f[1], true); NativeVector(f, 4);
                     string[] key = Encoding.UTF8.GetString(Convert.FromBase64String(f[2])).Split(',');
@@ -138,6 +146,7 @@ namespace Sims3Coop
                             NativeObjects[f[1]] = obj; NativeIds[obj] = f[1]; MirrorManaged[f[1]] = true;
                         }
                         obj.SetPosition(NativeVector(f, 4));
+                        if (f.Length >= 13) AdoptObjectIdentity(obj, f[12]);
                         if (f.Length >= 12) obj.SetForward(NativeVector(f, 9));
                         if (obj.Charred != (f[7] == "1") && ScalarProperty(obj, "Charred") == null) throw new InvalidOperationException("Charred state has no supported setter");
                     }

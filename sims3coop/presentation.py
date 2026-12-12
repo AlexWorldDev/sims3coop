@@ -5,6 +5,7 @@ lot and position, refuse ambiguous matches, then retain host IDs after movement.
 """
 import base64
 import math
+from collections import defaultdict
 
 from .native import MOTIVES, NativeHost, un64
 from .protocol import ProtocolError
@@ -39,10 +40,33 @@ def baseline_world_bindings(host, local, tolerance=0.01):
     host_objects = {o["id"]: o for o in host["objects"]}
     mapping = {s["id"]: s["id"] for s in host["sims"]}
     used = set()
+    identities, by_resource, by_placement = {}, defaultdict(list), defaultdict(list)
+    for obj in local["objects"]:
+        token = obj.get("identity")
+        if token:
+            if token in identities:
+                raise ProtocolError("duplicate local persistent object identity")
+            identities[token] = obj
+        if obj["id"] in lp:
+            by_placement[(obj["resource"], tuple(sorted(lp[obj["id"]].items())))].append(obj)
+        else:
+            by_resource[(obj["resource"], obj["lot"])].append(obj)
+    host_tokens = set()
     for hid in depth_order:
         if hid not in host_objects:
             continue
         obj = host_objects[hid]
+        token = obj.get("identity")
+        if token:
+            if token in host_tokens:
+                raise ProtocolError("duplicate host persistent object identity")
+            host_tokens.add(token)
+        if token in identities:
+            candidate = identities[token]
+            if candidate["id"] in used or candidate["resource"] != obj["resource"] or (obj.get("class") and candidate.get("class") and obj["class"] != candidate["class"]):
+                raise ProtocolError("persistent object identity conflicts with its resource/class")
+            mapping[hid] = candidate["id"]; used.add(candidate["id"])
+            continue
         placement = hp.get(hid)
         expected = None
         if placement:
@@ -51,11 +75,12 @@ def baseline_world_bindings(host, local, tolerance=0.01):
             if placement[key] not in mapping:
                 raise ProtocolError("baseline parent not bound")
             expected[key] = mapping[placement[key]]
-        candidates = [o for o in local["objects"] if o["id"] not in used and o["resource"] == obj["resource"] and
-                      ((placement and lp.get(o["id"]) == expected) or
-                       (not placement and o["id"] not in lp and o["lot"] == obj["lot"] and math.dist(o["position"], obj["position"]) <= tolerance))]
+        pool = by_placement[(obj["resource"], tuple(sorted(expected.items())))] if placement else by_resource[(obj["resource"], obj["lot"])]
+        candidates = [o for o in pool if o["id"] not in used and
+                      (placement or math.dist(o["position"], obj["position"]) <= tolerance) and
+                      (not obj.get("class") or not o.get("class") or obj["class"] == o["class"])]
         if len(candidates) != 1:
-            raise ProtocolError("baseline item absent or ambiguous within its owner: " + hid)
+            raise ProtocolError("baseline item absent or ambiguous within its owner; load a common checkpoint saved with object identities: " + hid)
         mapping[hid] = candidates[0]["id"]; used.add(candidates[0]["id"])
     if len(used) != len(local["objects"]):
         raise ProtocolError("baseline has unbound local objects")
@@ -71,7 +96,12 @@ def encode_frame(world):
             rows.append(["Q", sim["id"], item["id"], b64(item["definition"]), item["stage"], b64(item.get("caption", item["definition"])), item.get("target", "0"), item.get("group", item["id"]), int(item.get("hidden", False)), item.get("progress", -1), int(item.get("nested", False)), int(item.get("cancellable", True))])
     for obj in world["objects"]:
         state = obj.get("state", {})
-        rows.append(["O", obj["id"], b64(obj["resource"]), obj["lot"], *obj["position"], int(state.get("charred", False)), int(state.get("inventory", False)), *obj.get("forward", [0, 0, 1])])
+        row = ["O", obj["id"], b64(obj["resource"]), obj["lot"], *obj["position"], int(state.get("charred", False)), int(state.get("inventory", False)), *obj.get("forward", [0, 0, 1])]
+        if "identity" in obj:
+            row.append(obj["identity"])
+            if "class" in obj:
+                row.append(b64(obj["class"]))
+        rows.append(row)
         for key in ("Charred", "IsBroken", "IsDirty", "IsOn", "IsOpen", "IsRunning"):
             if key in state:
                 value = state[key]
@@ -89,7 +119,10 @@ def encode_frame(world):
     for child in order:
         if child in attachments:
             attachment = attachments[child]
-            rows.append(["A", child, attachment["parent"], attachment["slot"], int(attachment["bone"])])
+            row = ["A", child, attachment["parent"], attachment["slot"], int(attachment["bone"])]
+            if not attachment.get("occupy", True):
+                row.append(0)
+            rows.append(row)
     return "\n".join("\t".join(map(str, row)) for row in rows) + "\n"
 
 

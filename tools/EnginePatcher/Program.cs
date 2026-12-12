@@ -33,8 +33,11 @@ internal static partial class Program
                 {
                     using var inspected = ModuleDefinition.ReadModule(path);
                     foreach (var type in Types(inspected.Types).Where(t => t.FullName.Contains(args[2])))
-                        Console.WriteLine(JsonSerializer.Serialize(new { file = path, type = type.FullName, methods = type.Methods.Select(m => m.FullName).ToArray(),
+                        Console.WriteLine(JsonSerializer.Serialize(new { file = path, type = type.FullName, base_type = type.BaseType?.FullName, methods = type.Methods.Select(m => m.FullName).ToArray(),
                             fields = type.Fields.Select(f => f.FullName).ToArray(),
+                            constants = type.Fields.Where(f => f.HasConstant).Select(f => new { name = f.Name, value = f.Constant }).ToArray(),
+                            properties = type.Properties.Select(p => p.FullName).ToArray(),
+                            method_details = type.Methods.Select(m => new { signature = m.FullName, access = m.IsPublic ? "public" : "nonpublic", parameters = m.Parameters.Select(p => new { name = p.Name, type = p.ParameterType.FullName }).ToArray() }).ToArray(),
                             constructors = type.Methods.Where(m => m.IsConstructor).Select(m => new { signature = m.FullName, parameters = m.Parameters.Select(p => p.Name).ToArray() }).ToArray() }));
                 }
                 return 0;

@@ -61,7 +61,7 @@ def validate_world(source):
         raise ProtocolError("invalid household catalog")
     if not isinstance(sims, list) or len(sims) > 4096 or not isinstance(objects, list) or len(objects) > 32768:
         raise ProtocolError("invalid entity catalog")
-    household_ids, sim_ids, object_ids = set(), set(), set()
+    household_ids, sim_ids, object_ids, object_tokens = set(), set(), set(), set()
     for house in houses:
         if not isinstance(house, dict):
             raise ProtocolError("invalid household record")
@@ -118,6 +118,13 @@ def validate_world(source):
         if oid in object_ids or oid in sim_ids:
             raise ProtocolError("duplicate object identity")
         object_ids.add(oid)
+        if "identity" in obj:
+            token = obj["identity"]
+            if not isinstance(token, str) or re.fullmatch(r"[0-9a-f]{32}", token) is None or token in object_tokens:
+                raise ProtocolError("invalid or duplicate persistent object identity")
+            object_tokens.add(token)
+        if "class" in obj:
+            text(obj["class"], 512, "object class")
         text(obj.get("resource"), 256, "object resource")
         if obj.get("lot") != "0":
             identifier(obj.get("lot"))

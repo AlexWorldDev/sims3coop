@@ -44,12 +44,16 @@ def parse_capture(text):
             sims[parts[1]]["queue"].append({"id": parts[2], "definition": un64(parts[3]), "stage": parts[4]})
             if len(parts) == 12:
                 sims[parts[1]]["queue"][-1].update(caption=un64(parts[5]), target=parts[6], group=parts[7], hidden=parts[8] == "1", progress=float(parts[9]), nested=parts[10] == "1", cancellable=parts[11] == "1")
-        elif parts[0] == "O" and len(parts) in (9, 12):
+        elif parts[0] == "O" and len(parts) in (9, 12, 13, 14):
             obj = {"id": parts[1], "resource": un64(parts[2]), "lot": parts[3],
                                      "position": [float(v) for v in parts[4:7]],
                                      "state": {"charred": parts[7] == "1", "inventory": parts[8] == "1"}}
-            if len(parts) == 12:
+            if len(parts) >= 12:
                 obj["forward"] = list(map(float, parts[9:12]))
+            if len(parts) >= 13:
+                obj["identity"] = parts[12]
+            if len(parts) == 14:
+                obj["class"] = un64(parts[13])
             world["objects"].append(obj)
             objects[obj["id"]] = obj
         elif parts[0] == "P" and len(parts) == 4:
@@ -64,10 +68,12 @@ def parse_capture(text):
             world["presentation_base"], world["presentation_head"] = int(parts[1]), int(parts[2])
         elif parts[0] == "I" and len(parts) == 3:
             world["containers"].append({"owner": parts[1], "items": parts[2].split(",") if parts[2] else []})
-        elif parts[0] == "A" and len(parts) == 5:
-            if parts[4] not in ("0", "1"):
+        elif parts[0] == "A" and len(parts) in (5, 6):
+            if parts[4] not in ("0", "1") or (len(parts) == 6 and parts[5] not in ("0", "1")):
                 raise ProtocolError("invalid attachment bone flag")
             world["attachments"].append({"child": parts[1], "parent": parts[2], "slot": int(parts[3]), "bone": parts[4] == "1"})
+            if len(parts) == 6:
+                world["attachments"][-1]["occupy"] = parts[5] == "1"
         else:
             raise ProtocolError("unrecognized native snapshot record")
     return validate_world(world)

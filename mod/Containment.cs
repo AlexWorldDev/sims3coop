@@ -67,17 +67,22 @@ namespace Sims3Coop
                         if (parentObj == null) throw new InvalidOperationException("Slot parent has no object description");
                         bool bone = false;
                         uint slot = (uint)Slots.GetParentSlot(obj.ObjectId, ref bone);
-                        capture.Rows.Add("A\t" + NativeObjectId(obj) + "\t" + NativeObjectId(parentObj) + "\t" + slot.ToString(Inv) + "\t" + (bone ? "1" : "0"));
+                        bool occupy = !bone && Slots.GetContainedObject(parent, slot).Value == obj.ObjectId.Value;
+                        capture.Rows.Add("A\t" + NativeObjectId(obj) + "\t" + NativeObjectId(parentObj) + "\t" + slot.ToString(Inv) + "\t" + (bone ? "1" : "0") + (occupy ? "" : "\t0"));
                         pending.Enqueue(parentObj);
                     }
                     Slot[] names = Slots.GetContainmentSlotNames(obj.ObjectId);
                     if (names != null) foreach (Slot slot in names)
                     {
-                        ObjectGuid child = Slots.GetContainedObject(obj.ObjectId, (uint)slot);
-                        if (!child.IsValid) continue;
-                        GameObject childObj = child.ObjectFromId<GameObject>();
-                        if (childObj == null) throw new InvalidOperationException("Contained prop has no object description");
-                        pending.Enqueue(childObj);
+                        ObjectGuid[] children = Slots.GetChildren(obj.ObjectId, slot);
+                        if (children == null) continue;
+                        foreach (ObjectGuid child in children)
+                        {
+                            if (!child.IsValid) continue;
+                            GameObject childObj = child.ObjectFromId<GameObject>();
+                            if (childObj == null) throw new InvalidOperationException("Contained prop has no object description");
+                            pending.Enqueue(childObj);
+                        }
                     }
                 }
             }
@@ -89,7 +94,7 @@ namespace Sims3Coop
         private sealed class Placement
         {
             public string Child, Parent;
-            public bool Inventory, Bone;
+            public bool Inventory, Bone, Occupy;
             public uint Slot;
         }
 
@@ -114,12 +119,13 @@ namespace Sims3Coop
                 }
                 else if (f[0] == "A")
                 {
-                    if (f.Length != 5 || placements.ContainsKey(f[1]) || f[1] == f[2] || (f[4] != "0" && f[4] != "1")) throw new InvalidOperationException("Invalid slot attachment");
+                    if ((f.Length != 5 && f.Length != 6) || placements.ContainsKey(f[1]) || f[1] == f[2] || (f[4] != "0" && f[4] != "1") || (f.Length == 6 && f[5] != "0" && f[5] != "1")) throw new InvalidOperationException("Invalid slot attachment");
                     if (f[4] == "1") throw new InvalidOperationException("Bone attachment requires a relative transform codec");
-                    Placement p = new Placement(); p.Child = f[1]; p.Parent = f[2]; p.Slot = uint.Parse(f[3], Inv); p.Bone = false;
+                    Placement p = new Placement(); p.Child = f[1]; p.Parent = f[2]; p.Slot = uint.Parse(f[3], Inv); p.Bone = false; p.Occupy = f.Length == 5 || f[5] == "1";
                     string key = p.Parent + ":" + f[3];
-                    if (slots.ContainsKey(key)) throw new InvalidOperationException("Two items occupy the same slot");
-                    slots.Add(key, true); placements.Add(p.Child, p);
+                    if (p.Occupy && slots.ContainsKey(key)) throw new InvalidOperationException("Two items occupy the same slot");
+                    if (p.Occupy) slots.Add(key, true);
+                    placements.Add(p.Child, p);
                 }
             }
             foreach (Placement p in placements.Values)
@@ -158,7 +164,8 @@ namespace Sims3Coop
                 if (parent.IsValid)
                 {
                     bool bone = false; uint slot = (uint)Slots.GetParentSlot(item.ObjectId, ref bone);
-                    if (target == null || target.Inventory || parent.Value != NativeTarget(target.Parent).ObjectId.Value || slot != target.Slot || bone != target.Bone)
+                    bool occupy = !bone && Slots.GetContainedObject(parent, slot).Value == item.ObjectId.Value;
+                    if (target == null || target.Inventory || parent.Value != NativeTarget(target.Parent).ObjectId.Value || slot != target.Slot || bone != target.Bone || occupy != target.Occupy)
                         Slots.DetachFromSlot(item.ObjectId);
                 }
             }
@@ -182,8 +189,9 @@ namespace Sims3Coop
                     {
                         bool bone = false; ObjectGuid parent = Slots.GetParentId(item.ObjectId);
                         uint slot = parent.IsValid ? (uint)Slots.GetParentSlot(item.ObjectId, ref bone) : 0;
-                        if (!parent.IsValid || parent.Value != owner.ObjectId.Value || slot != p.Slot || bone)
-                            if ((int)Slots.AttachToSlot(item.ObjectId, owner.ObjectId, p.Slot, true, false) != 0) throw new InvalidOperationException("Native slot attachment refused");
+                        bool occupy = parent.IsValid && !bone && Slots.GetContainedObject(parent, slot).Value == item.ObjectId.Value;
+                        if (!parent.IsValid || parent.Value != owner.ObjectId.Value || slot != p.Slot || bone || occupy != p.Occupy)
+                            if ((int)Slots.AttachToSlot(item.ObjectId, owner.ObjectId, p.Slot, p.Occupy, false) != 0) throw new InvalidOperationException("Native slot attachment refused");
                     }
                     done[p.Child] = true; pending.RemoveAt(i); progress = true;
                 }

@@ -40,6 +40,21 @@ class ContainmentTests(unittest.TestCase):
         with self.assertRaisesRegex(ProtocolError, "two occupants"):
             self.graph()
 
+    def test_nonoccupying_attachments_share_a_slot_and_roundtrip(self):
+        self.world["attachments"] = [{"child": s["id"], "parent": "obj:chair", "slot": 9, "bone": False, "occupy": False} for s in self.world["sims"]]
+        parsed = parse_capture(encode_frame(self.world))
+        self.assertEqual(parsed["attachments"], self.world["attachments"])
+        self.world["attachments"][0].pop("occupy")
+        validate_world(self.world)  # One occupying child and nonoccupying siblings.
+        self.world["attachments"][1]["occupy"] = True
+        with self.assertRaisesRegex(ProtocolError, "two occupants"):
+            validate_world(self.world)
+
+    def test_occupancy_must_be_boolean(self):
+        self.world["attachments"] = [{"child": "1001", "parent": "obj:chair", "slot": 9, "bone": False, "occupy": 0}]
+        with self.assertRaisesRegex(ProtocolError, "invalid attachment slot"):
+            self.graph()
+
     def test_inventory_flag_without_owner_never_masquerades_as_a_world_item(self):
         self.world["objects"][0]["state"]["inventory"] = True
         with self.assertRaisesRegex(ProtocolError, "disagrees"):

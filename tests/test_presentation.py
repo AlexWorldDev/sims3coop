@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from sims3coop.presentation import baseline_bindings, encode_frame
+from sims3coop.presentation import baseline_bindings, baseline_world_bindings, encode_frame
 from sims3coop.native import parse_capture
 from sims3coop.protocol import ProtocolError
 from sims3coop.reference_engine import ReferenceEngine
@@ -45,6 +45,30 @@ class PresentationTests(unittest.TestCase):
         world["presentation_head"] = 1
         with self.assertRaisesRegex(ProtocolError, "gap"):
             validate_world(world)
+
+    def test_saved_identities_bind_identical_colocated_items_after_movement(self):
+        host = ReferenceEngine().capture()
+        for index, obj in enumerate(host["objects"], 1):
+            obj.update(resource="same", lot="11", position=[0, 0, 0], identity=f"{index:032x}", **{"class": "Game.Object"})
+        local = copy.deepcopy(host)
+        for index, obj in enumerate(local["objects"]):
+            obj.update(id="local:" + str(index), position=[50, 0, 0])
+        local["objects"].reverse()
+        self.assertEqual(baseline_world_bindings(host, local), {"obj:coffee": "local:0", "obj:chair": "local:1"})
+        parsed = parse_capture(encode_frame(host))["objects"]
+        self.assertEqual([(o["identity"], o["class"]) for o in parsed], [(o["identity"], o["class"]) for o in host["objects"]])
+
+    def test_saved_identity_conflicts_and_duplicates_are_rejected(self):
+        host = ReferenceEngine().capture()
+        for index, obj in enumerate(host["objects"], 1):
+            obj["identity"] = f"{index:032x}"
+        local = copy.deepcopy(host)
+        local["objects"][0]["resource"] = "different"
+        with self.assertRaisesRegex(ProtocolError, "conflicts"):
+            baseline_world_bindings(host, local)
+        host["objects"][1]["identity"] = host["objects"][0]["identity"]
+        with self.assertRaisesRegex(ProtocolError, "duplicate persistent"):
+            validate_world(host)
 
     def test_compacted_history_requires_a_complete_baseline_and_exact_window(self):
         world = ReferenceEngine().capture()
