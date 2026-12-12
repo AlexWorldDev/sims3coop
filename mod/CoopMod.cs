@@ -20,9 +20,10 @@ namespace Sims3Coop
         [Tunable] protected static bool kInstantiator = false;
         static Bootstrap()
         {
-            Coop.PreparePresentation(null, EventArgs.Empty);
-            World.OnStartupAppEventHandler += new EventHandler(Coop.PreparePresentation);
-            World.OnWorldQuitEventHandler += new EventHandler(Coop.ForgetPresentation);
+            // Native animation interfaces are still being initialized here.
+            // Attach presentation adapters only when the companion explicitly
+            // inspects/starts a session after a live household is available.
+            World.OnWorldQuitEventHandler += new EventHandler(Coop.OnWorldQuit);
             World.OnWorldLoadFinishedEventHandler += new EventHandler(Coop.OnWorldLoaded);
         }
     }
@@ -39,9 +40,12 @@ namespace Sims3Coop
         private static long sEpoch;
         private static int sTick, sOutSeq, sInSeq, sGeneration, sMissing;
         private static DateTime sLastCommand = DateTime.MinValue;
+        private static bool sWorldLoaded;
 
         public static void OnWorldLoaded(object sender, EventArgs e)
         {
+            sWorldLoaded = true;
+            ForgetPresentation(sender, e);
             Release();
             Array.Clear(Mailbox, 0, Mailbox.Length);
             byte[] magic = Encoding.UTF8.GetBytes("S3COOP_V1_4097AEE14B9C4B2691F0AB");
@@ -58,6 +62,20 @@ namespace Sims3Coop
             Schedule(sGeneration);
         }
 
+        public static void OnWorldQuit(object sender, EventArgs e)
+        {
+            sWorldLoaded = false;
+            sGeneration++;
+            try { Release(); ResetNative(); ForgetPresentation(sender, e); }
+            finally
+            {
+                // Invalidate all IPC headers, including an already attached companion.
+                Array.Clear(Mailbox, 0, Mailbox.Length);
+                Array.Clear(ExportFrame, 0, 64);
+                Array.Clear(ImportFrame, 0, 64);
+            }
+        }
+
         private static void Schedule(int generation)
         {
             Simulator.AddObject(new OneShotFunctionTask(new Function(new Pump(generation).Run),
@@ -70,15 +88,15 @@ namespace Sims3Coop
             public Pump(int generation) { mGeneration = generation; }
             public void Run()
             {
-                if (mGeneration != sGeneration) return;
+                if (!sWorldLoaded || mGeneration != sGeneration) return;
                 try
                 {
                     sTick++;
                     PutInt(40, sTick);
                     BulkInt(ExportFrame, 56, sTick); BulkInt(ImportFrame, 56, sTick);
                     Household own = Household.ActiveHousehold;
-                    if (own == null) { Release(); Publish("ERROR|Load an active household"); return; }
                     ApplyIncoming(own);
+                    if (own == null) { Release(); Publish(Capture(null)); return; }
                     NativeWatchdog();
                     SuppressGuestMotives();
                     if ((DateTime.UtcNow - sLastCommand).TotalSeconds > 3) Release();
@@ -89,7 +107,7 @@ namespace Sims3Coop
                     Release();
                     Publish("ERROR|" + ex.GetType().Name + ": " + Clean(ex.Message));
                 }
-                finally { Schedule(mGeneration); }
+                finally { if (sWorldLoaded && mGeneration == sGeneration) Schedule(mGeneration); }
             }
         }
 
@@ -116,6 +134,8 @@ namespace Sims3Coop
 
         private static string Capture(Household own)
         {
+            if (own == null) return "STATE|" + sEpoch.ToString(Inv) + "|" + sTick.ToString(Inv) + "|0|0|Select a household||0" +
+                (sNativeReply == null ? "" : "|" + Encode64(Encoding.UTF8.GetBytes(sNativeReply)));
             StringBuilder sims = new StringBuilder();
             int count = 0;
             // Stable SimDescriptionId, not runtime ObjectGuid, crosses the network.
@@ -166,6 +186,7 @@ namespace Sims3Coop
                 return;
             }
             if (fields.Length != 6 || fields[0] != "APPLY") throw new InvalidOperationException("Invalid bridge command");
+            if (own == null) throw new InvalidOperationException("Select an active household before applying gameplay state");
             if (fields[1] != sEpoch.ToString(Inv) || fields[2] != own.HouseholdId.ToString(Inv))
             { Release(); return; }
             ulong remoteId = ulong.Parse(fields[3], Inv);

@@ -14,18 +14,32 @@ internal static partial class Program
     {
         try
         {
+            if (args.Length == 4 && args[0] == "inspect-il")
+            {
+                using var inspected = ModuleDefinition.ReadModule(args[1]);
+                var type = inspected.GetType(args[2]) ?? throw new InvalidOperationException("Type missing");
+                var methods = type.Methods.Where(m => m.Name == args[3] && m.HasBody).ToArray();
+                if (methods.Length == 0) throw new InvalidOperationException("Method body missing");
+                foreach (var method in methods)
+                {
+                    Console.WriteLine(method.FullName);
+                    foreach (var instruction in method.Body.Instructions) Console.WriteLine(instruction.ToString());
+                }
+                return 0;
+            }
             if (args.Length == 3 && args[0] == "inspect")
             {
                 foreach (var path in Directory.GetFiles(args[1], "*.dll"))
                 {
                     using var inspected = ModuleDefinition.ReadModule(path);
                     foreach (var type in Types(inspected.Types).Where(t => t.FullName.Contains(args[2])))
-                        Console.WriteLine(JsonSerializer.Serialize(new { file = path, type = type.FullName, methods = type.Methods.Select(m => m.FullName).ToArray() }));
+                        Console.WriteLine(JsonSerializer.Serialize(new { file = path, type = type.FullName, methods = type.Methods.Select(m => m.FullName).ToArray(),
+                            constructors = type.Methods.Where(m => m.IsConstructor).Select(m => new { signature = m.FullName, parameters = m.Parameters.Select(p => p.Name).ToArray() }).ToArray() }));
                 }
                 return 0;
             }
             if (args.Length == 5 && args[0] == "proxy") { GenerateProxy(args[1], args[2], args[3], args[4]); return 0; }
-            if (args.Length != 3 || args[0] != "patch") throw new ArgumentException("Usage: EnginePatcher patch <original.dll> <new.dll>");
+            if (args.Length != 3 || args[0] != "patch") throw new ArgumentException("Usage: EnginePatcher patch <original.dll> <new.dll> | inspect <directory> <type-substring> | inspect-il <dll> <type> <method> | proxy <dll> <interface> <wrapper> <output.cs>");
             var input = Path.GetFullPath(args[1]);
             var output = Path.GetFullPath(args[2]);
             if (string.Equals(input, output, StringComparison.OrdinalIgnoreCase) || File.Exists(output))

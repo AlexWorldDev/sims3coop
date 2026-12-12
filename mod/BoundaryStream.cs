@@ -41,6 +41,7 @@ namespace Sims3Coop
 
         public static void BoundaryBefore(string domain, string method, object[] arguments)
         {
+            if (!sWorldLoaded) return;
             ObservePresentation(domain, method, arguments, null, false);
             if (sNativeRole != "host" || sApplyDepth != 0) return;
             string name = MethodName(method);
@@ -50,6 +51,7 @@ namespace Sims3Coop
 
         public static void BoundaryAfter(string domain, string method, object[] arguments, object result)
         {
+            if (!sWorldLoaded) return;
             ObservePresentation(domain, method, arguments, result, true);
             if (sNativeRole == "host" && sApplyDepth == 0 && domain == "SacsProxy" && MethodName(method) == "AcquireDriver")
                 RecordBoundary(domain, method, arguments, result);

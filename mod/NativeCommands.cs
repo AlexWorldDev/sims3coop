@@ -134,16 +134,17 @@ namespace Sims3Coop
 
         private static string NativeOperation(string op, string[] p)
         {
-            if (op == "info") return "backend-v5\tgo_here,interact,cancel,menu,move_object,save\tinput_gate=" + (GateAvailable() ? "installed" : "missing") + "\tobject_mirror=transforms-scalars-lifecycle\tcontainers=inventory-slot\tanimation_mirror=" + (InstallBoundaries() ? "boundary-stream" : "missing") + "\thud_queue=display-cancel\tmenus=variants-picker-objects\tworld_gate=alarm-dispatch-execution-motive-partial";
+            if (op == "info") return "backend-v5\tgo_here,interact,cancel,menu,move_object,save\tinput_gate=" + (GateAvailable() ? "installed" : "missing") + "\tobject_mirror=transforms-scalars-lifecycle\tcontainers=inventory-slot\tanimation_mirror=" + (Household.ActiveHousehold == null ? "deferred" : InstallBoundaries() ? "boundary-stream" : "missing") + "\thud_queue=display-cancel\tmenus=variants-picker-objects\tworld_gate=alarm-dispatch-execution-motive-partial\tnative_role=" + sNativeRole + "\tphase=" + (Household.ActiveHousehold == null ? "select-household" : "household") + "\tpresentation_fault=" + B64(sVisualFault ?? "");
             if (op == "role")
             {
                 if (p.Length != 1 || (p[0] != "host" && p[0] != "off" && p[0] != "guest")) throw new InvalidOperationException("Unsupported native role");
                 if (sNativeRole == "guest" && p[0] != "guest") throw new InvalidOperationException("Reload a checkpoint before leaving the guest simulation role");
-                if (p[0] == "guest" && Household.ActiveHousehold == null) throw new InvalidOperationException("Select the guest household first");
+                if (p[0] != "off" && Household.ActiveHousehold == null) throw new InvalidOperationException("Select an active household first");
                 ConfigureGate(p[0] == "guest");
                 sGuestHousehold = p[0] == "guest" ? Household.ActiveHousehold.HouseholdId : 0;
                 sNativeRole = p[0]; if (sNativeRole != "off") ConfigureSpeedCapture(); Release(); return sNativeRole;
             }
+            if (Household.ActiveHousehold == null) throw new InvalidOperationException("Select an active household first");
             if (op == "poll_speed") return sSpeedVote.ToString(Inv);
             if (op == "ack_speed") { if (sSpeedVote == int.Parse(p[0], Inv)) sSpeedVote = -1; return "acked"; }
             if (op == "poll_input") { if (sNativeRole != "guest") throw new InvalidOperationException("Guest role required"); return PollGuestInput(); }

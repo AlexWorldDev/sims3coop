@@ -130,7 +130,15 @@ namespace Sims3.SimIFace
         public static LoadSaveFileInfo CreateLoadSaveFileInfo(string name) { return new LoadSaveFileInfo { ID = name }; }
         public static uint SaveGame(LoadSaveFileInfo info, bool travel) { return 0; }
     }
-    public static class World { public static event EventHandler OnWorldLoadFinishedEventHandler; public static event EventHandler OnStartupAppEventHandler; public static event EventHandler OnWorldQuitEventHandler; }
+    public static class World
+    {
+        public static event EventHandler OnWorldLoadFinishedEventHandler;
+        public static event EventHandler OnStartupAppEventHandler;
+        public static event EventHandler OnWorldQuitEventHandler;
+        public static void Startup() { if(OnStartupAppEventHandler!=null) OnStartupAppEventHandler(null,EventArgs.Empty); }
+        public static void Loaded() { if(OnWorldLoadFinishedEventHandler!=null) OnWorldLoadFinishedEventHandler(null,EventArgs.Empty); }
+        public static void Quit() { if(OnWorldQuitEventHandler!=null) OnWorldQuitEventHandler(null,EventArgs.Empty); }
+    }
     public static class StopWatch { public enum TickStyles { Seconds } }
     public static class Simulator
     {
@@ -337,6 +345,7 @@ internal static class SyntheticGame
 {
     private static void Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "startup-selftest") { StartupSelfTest(); return; }
         if (args.Length > 0 && args[0] == "gate-selftest")
         {
             Type gate=typeof(SyntheticGame).Assembly.GetType("Sims3Coop.Injected.AuthorityGate");
@@ -497,6 +506,68 @@ internal static class SyntheticGame
         GC.KeepAlive(one);
         mailboxPin.Free();
         exportPin.Free(); importPin.Free();
+    }
+
+    private static void StartupSelfTest()
+    {
+        if(typeof(SyntheticGame).Assembly.GetType("Sims3Coop.Generated.SacsProxy")==null)
+            throw new Exception("Startup regression must run with generated proxies");
+        object sacs=Sims3.SimIFace.SacsProxy.Current, animation=Sims3.SimIFace.Animation.Current;
+        System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(Sims3Coop.Bootstrap).TypeHandle);
+        Sims3.SimIFace.World.Startup();
+        if(!Object.ReferenceEquals(sacs,Sims3.SimIFace.SacsProxy.Current) || !Object.ReferenceEquals(animation,Sims3.SimIFace.Animation.Current))
+            throw new Exception("Bootstrap replaced native interfaces before household selection");
+        Sims3.SimIFace.World.Loaded();
+        Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
+        string info=StartupRpc("info", "", 2);
+        if(!info.Contains("phase=select-household") || !info.Contains("animation_mirror=deferred"))
+            throw new Exception("No usable pre-household diagnostics: "+info);
+        foreach(string role in new string[]{"host","guest"})
+            if(!StartupRpc("role",role,role=="host" ? 4 : 6).Contains("Select an active household"))
+                throw new Exception("Session started before active household selection");
+        if(!StartupRpc("catalog", "", 8).Contains("Select an active household"))
+            throw new Exception("Gameplay RPC ran during household selection");
+        if(!Object.ReferenceEquals(sacs,Sims3.SimIFace.SacsProxy.Current) || !Object.ReferenceEquals(animation,Sims3.SimIFace.Animation.Current))
+            throw new Exception("Diagnostic request installed early animation proxies");
+        Sims3.Gameplay.CAS.Household.ActiveHousehold=new Sims3.Gameplay.CAS.Household { HouseholdId=101,Name="Startup" };
+        if(!StartupRpc("info", "", 10).Contains("animation_mirror=boundary-stream"))
+            throw new Exception("Presentation adapters did not install after household selection");
+        if(Object.ReferenceEquals(sacs,Sims3.SimIFace.SacsProxy.Current) || Object.ReferenceEquals(animation,Sims3.SimIFace.Animation.Current))
+            throw new Exception("Expected both presentation adapters to be installed");
+        Sims3.SimIFace.World.Quit();
+        while(Sims3.SimIFace.Simulator.Tasks.Count>0) Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
+        if(BitConverter.ToInt32(Sims3Coop.Coop.Mailbox,40)!=0 || Sims3Coop.Coop.ExportFrame[0]!=0 || Sims3Coop.Coop.ImportFrame[0]!=0)
+            throw new Exception("World quit left a live IPC endpoint");
+        // A pending task from an earlier generation must not spawn a second pump.
+        Sims3.SimIFace.World.Loaded();
+        Sims3.SimIFace.World.Quit();
+        Sims3.SimIFace.World.Loaded();
+        if(Sims3.SimIFace.Simulator.Tasks.Count!=2) throw new Exception("Lifecycle fixture did not retain the old task");
+        Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
+        if(Sims3.SimIFace.Simulator.Tasks.Count!=1 || BitConverter.ToInt32(Sims3Coop.Coop.Mailbox,40)!=0)
+            throw new Exception("Old world task ran against the new world");
+        Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
+        if(BitConverter.ToInt32(Sims3Coop.Coop.Mailbox,40)!=1 || Sims3.SimIFace.Simulator.Tasks.Count!=1)
+            throw new Exception("New world did not restart exactly one pump");
+        Console.WriteLine("STARTUP:ok");
+    }
+
+    private static string StartupRpc(string operation,string payload,int seq)
+    {
+        byte[] mailbox=Sims3Coop.Coop.Mailbox;
+        string epoch=BitConverter.ToInt64(mailbox,48).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string text="NATIVE|"+epoch+"|startup-"+seq+"|"+operation+"|"+Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(payload));
+        byte[] data=System.Text.Encoding.UTF8.GetBytes(text);
+        Buffer.BlockCopy(BitConverter.GetBytes(seq),0,mailbox,16448,4);
+        Buffer.BlockCopy(BitConverter.GetBytes(data.Length),0,mailbox,16452,4);
+        Buffer.BlockCopy(data,0,mailbox,16456,data.Length);
+        Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
+        string state=System.Text.Encoding.UTF8.GetString(mailbox,72,BitConverter.ToInt32(mailbox,68));
+        string[] fields=state.Split('|');
+        if(fields.Length!=9 || fields[0]!="STATE") throw new Exception("RPC did not publish a state/reply: "+state);
+        string[] reply=System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(fields[8])).Split(new char[]{'\t'},3);
+        if(reply[0]!="startup-"+seq) throw new Exception("Stale startup RPC reply");
+        return reply[1]=="ok" ? reply[2] : System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(reply[2]));
     }
 
     private static Sims3.Gameplay.Actors.Sim MakeSim(ulong id, Sims3.Gameplay.CAS.Household household, ulong lot)
