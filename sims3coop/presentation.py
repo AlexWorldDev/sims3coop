@@ -1,7 +1,7 @@
 """Baseline object binding and native mirror frame encoding.
 
-ObjectGuid values are local to a process. Bind the shared baseline by resource,
-lot and position, refuse ambiguous matches, then retain host IDs after movement.
+ObjectGuid values are local to a process. Prefer saved identities and only
+fall back to unambiguous resource, placement and position matches.
 """
 import base64
 import math
@@ -148,11 +148,18 @@ class NativeGuest:
         if not previous_epoch:
             local = await self.backend.capture()
             bindings = baseline_world_bindings(world, local)
-            # Rename collisions are resolved in two phases; host/local IDs may overlap.
-            for index, (host_id, local_id) in enumerate(bindings.items()):
-                await self.rpc.call("bind", ["o:pending-" + str(index), local_id])
-            for index, host_id in enumerate(bindings):
-                await self.rpc.call("bind", [host_id, "o:pending-" + str(index)])
+            if getattr(self.rpc.memory, "supports_bulk", False) and "binding=bulk-v1" in info:
+                table = "".join(f"{host_id}\t{local_id}\n" for host_id, local_id in bindings.items())
+                sequence = self.rpc.memory.write_bulk(self.rpc.epoch, table)
+                count = await self.rpc.call("mirror_bind_bulk", [sequence, len(bindings)])
+                if int(count) != len(bindings):
+                    raise ProtocolError("incomplete guest object bindings")
+            else:
+                # Legacy paged transport needs temporary IDs for permutations.
+                for index, (host_id, local_id) in enumerate(bindings.items()):
+                    await self.rpc.call("bind", ["o:pending-" + str(index), local_id])
+                for index, host_id in enumerate(bindings):
+                    await self.rpc.call("bind", [host_id, "o:pending-" + str(index)])
         await self.rpc.call("role", ["guest"])
         self.epoch = world["epoch"]
         return info

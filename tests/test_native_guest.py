@@ -10,6 +10,7 @@ import unittest
 
 from sims3coop.native import NativeHost
 from sims3coop.presentation import NativeGuest
+from sims3coop.protocol import ProtocolError
 
 ROOT = Path(__file__).resolve().parents[1]
 CSC = Path(os.environ.get("WINDIR", "C:/Windows")) / "Microsoft.NET/Framework/v4.0.30319/csc.exe"
@@ -353,14 +354,48 @@ class NativeGuestTests(unittest.TestCase):
             self.assertEqual(len(next(s["queue"] for s in (await host.capture())["sims"] if s["id"] == "2001")), 1)
         asyncio.run(scenario())
 
-    def test_large_native_frame_uses_one_capture_and_one_apply_rpc(self):
+    def test_bulk_binding_rejects_duplicate_then_swaps_aliases_atomically(self):
+        async def scenario():
+            guest = NativeGuest(self.memories[1])
+            self.command(1, "object-burst")
+            await asyncio.sleep(0.35)
+            catalog = (await guest.backend.capture())["objects"]
+            original = {o["id"]: o["identity"] for o in catalog}
+            a, b = list(original)[:2]
+            async def bind(table):
+                seq = guest.rpc.memory.write_bulk(guest.rpc.epoch, table)
+                return await guest.rpc.call("mirror_bind_bulk", [seq, 2])
+            with self.assertRaisesRegex(ProtocolError, "Duplicate"):
+                await bind(f"{a}\t{b}\n{b}\t{b}\n")
+            self.assertEqual(await bind(f"{a}\t{b}\n{b}\t{a}\n"), "2")
+            original[a], original[b] = original[b], original[a]
+            self.assertEqual({o["id"]: o["identity"] for o in (await guest.backend.capture())["objects"]}, original)
+        asyncio.run(scenario())
+
+    def test_new_and_existing_hand_grip_then_release(self):
         async def scenario():
             host = NativeHost(self.memories[0], self.root / "saves")
             await host.initialize()
             guest = NativeGuest(self.memories[1])
             await guest.apply(await host.capture(), 1)
-            self.command(0, "object-burst")
+            self.command(0, "grip")
             await asyncio.sleep(0.35)
+            world = await host.capture()
+            self.assertTrue(world["attachments"][0]["bone"])
+            for revision in (2, 3):
+                await guest.apply(world, revision)
+                self.assertEqual((await guest.backend.capture())["attachments"], world["attachments"])
+            self.command(0, "release-grip")
+            await asyncio.sleep(0.35)
+            await guest.apply(await host.capture(), 4)
+            self.assertEqual((await guest.backend.capture())["attachments"], [])
+        asyncio.run(scenario())
+
+    def test_large_native_frame_uses_one_capture_and_one_apply_rpc(self):
+        async def scenario():
+            host = NativeHost(self.memories[0], self.root / "saves")
+            await host.initialize()
+            guest = NativeGuest(self.memories[1])
             operations = []
             original_host, original_guest = host.rpc.call, guest.rpc.call
             async def capture_call(op, *args, **kwargs):
@@ -370,6 +405,11 @@ class NativeGuestTests(unittest.TestCase):
                 operations.append(("guest", op))
                 return await original_guest(op, *args, **kwargs)
             host.rpc.call, guest.rpc.call = capture_call, apply_call
+            await guest.apply(await host.capture(), 1)
+            self.assertEqual([op for side, op in operations if "bind" in op], ["mirror_bind_bulk"])
+            operations.clear()
+            self.command(0, "object-burst")
+            await asyncio.sleep(0.35)
             world = await host.capture()
             self.assertEqual(len(world["objects"]), 2001)
             await guest.apply(world, 2)

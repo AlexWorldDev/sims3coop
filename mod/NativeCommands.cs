@@ -134,7 +134,7 @@ namespace Sims3Coop
 
         private static string NativeOperation(string op, string[] p)
         {
-            if (op == "info") return "backend-v5\tgo_here,interact,cancel,menu,move_object,save\tinput_gate=" + (GateAvailable() ? "installed" : "missing") + "\tobject_mirror=transforms-scalars-lifecycle\tcontainers=inventory-slot\tanimation_mirror=" + (Household.ActiveHousehold == null ? "deferred" : InstallBoundaries() ? "boundary-stream" : "missing") + "\thud_queue=display-cancel\tmenus=variants-picker-objects\tworld_gate=alarm-dispatch-execution-motive-partial\tnative_role=" + sNativeRole + "\tphase=" + (Household.ActiveHousehold == null ? "select-household" : "household") + "\tpresentation_fault=" + B64(sVisualFault ?? "");
+            if (op == "info") return "backend-v5\tgo_here,interact,cancel,menu,move_object,save\tinput_gate=" + (GateAvailable() ? "installed" : "missing") + "\tbinding=bulk-v1\tobject_mirror=transforms-scalars-lifecycle\tcontainers=inventory-slot\tanimation_mirror=" + (Household.ActiveHousehold == null ? "deferred" : InstallBoundaries() ? "boundary-stream" : "missing") + "\thud_queue=display-cancel\tmenus=variants-picker-objects\tworld_gate=alarm-dispatch-execution-motive-partial\tnative_role=" + sNativeRole + "\tphase=" + (Household.ActiveHousehold == null ? "select-household" : "household") + "\tpresentation_fault=" + B64(sVisualFault ?? "");
             if (op == "role")
             {
                 if (p.Length != 1 || (p[0] != "host" && p[0] != "off" && p[0] != "guest")) throw new InvalidOperationException("Unsupported native role");

@@ -111,10 +111,13 @@ namespace Sims3.SimIFace
     public enum Slot : uint { Hand=7, Surface=11 }
     public static class Slots
     {
-        private class Placement { public ulong Parent; public uint Slot; public bool Occupy; }
+        private class Placement { public ulong Parent; public uint Slot; public bool Occupy, Bone; }
         private static Dictionary<ulong,Placement> values=new Dictionary<ulong,Placement>();
         public static ObjectGuid GetParentId(ObjectGuid obj) { return new ObjectGuid(values.ContainsKey(obj.Value) ? values[obj.Value].Parent : 0); }
-        public static Slot GetParentSlot(ObjectGuid obj,ref bool bone) { bone=false; return (Slot)(values.ContainsKey(obj.Value) ? values[obj.Value].Slot : 0); }
+        public static Slot GetParentSlot(ObjectGuid obj,ref bool bone) { bone=values.ContainsKey(obj.Value) && values[obj.Value].Bone; return (Slot)(values.ContainsKey(obj.Value) ? values[obj.Value].Slot : 0); }
+        public static bool IsSuccess(int result) { return result==0; }
+        public static int AttachToBone(ObjectGuid child,ObjectGuid parent,uint slot,bool occupy,ref Vector3 offset,ref Vector3 axis,float angle)
+        { int result=AttachToSlot(child,parent,slot,occupy,false); if(result==0) values[child.Value].Bone=true; return result; }
         public static Slot[] GetContainmentSlotNames(ObjectGuid parent)
         { var slots=new List<Slot>(); foreach(var p in values.Values) if(p.Parent==parent.Value) slots.Add((Slot)p.Slot); return slots.ToArray(); }
         public static ObjectGuid GetContainedObject(ObjectGuid parent,uint slot)
@@ -513,6 +516,12 @@ internal static class SyntheticGame
                         LotCurrent=lamp.LotCurrent, Position=new Sims3.SimIFace.Vector3(2600+i,0,500), IsOn=true });
                     Console.WriteLine("OBJECTS:done");
                 }
+                if(command=="grip")
+                {
+                    var offset=new Sims3.SimIFace.Vector3(0,0,0); var axis=new Sims3.SimIFace.Vector3(0,1,0);
+                    Sims3.SimIFace.Slots.AttachToBone(lamp.ObjectId,one.ObjectId,2393285320,false,ref offset,ref axis,0f);
+                }
+                if(command=="release-grip") Sims3.SimIFace.Slots.DetachFromSlot(lamp.ObjectId);
                 if(command=="sim-slot") Sims3.SimIFace.Slots.AttachToSlot(one.ObjectId,lamp.ObjectId,9,true,false);
                 if(command=="sims-shared-slot")
                 { Sims3.SimIFace.Slots.AttachToSlot(one.ObjectId,lamp.ObjectId,9,false,false); Sims3.SimIFace.Slots.AttachToSlot(two.ObjectId,lamp.ObjectId,9,false,false); }

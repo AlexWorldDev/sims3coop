@@ -39,8 +39,62 @@ namespace Sims3Coop
             }
         }
 
+        // Stage both directions before changing any aliases. A permutation of
+        // runtime IDs, including a cycle, is valid for a shared checkpoint.
+        private static string BindCatalog(string[] p)
+        {
+            if (sNativeRole != "off" || sMirrorEpoch != null || p.Length != 2)
+                throw new InvalidOperationException("Bind only before entering the guest world");
+            string text = ReadBulk(uint.Parse(p[0], Inv));
+            int count = int.Parse(p[1], Inv);
+            if (count < 0 || count > 32768) throw new InvalidOperationException("Invalid binding count");
+            Dictionary<string, GameObject> aliases = new Dictionary<string, GameObject>();
+            Dictionary<GameObject, string> reverse = new Dictionary<GameObject, string>();
+            foreach (string row in text.Split('\n'))
+            {
+                if (row.Length == 0) continue;
+                string[] pair = row.Split('\t');
+                if (pair.Length != 2 || !pair[0].StartsWith("o:") || !pair[1].StartsWith("o:") ||
+                    pair[0].Length < 3 || pair[0].Length > 100 || aliases.Count >= count)
+                    throw new InvalidOperationException("Invalid object binding");
+                GameObject local = NativeTarget(pair[1]);
+                if (aliases.ContainsKey(pair[0]) || reverse.ContainsKey(local))
+                    throw new InvalidOperationException("Duplicate object binding");
+                aliases.Add(pair[0], local); reverse.Add(local, pair[0]);
+            }
+            if (aliases.Count != count) throw new InvalidOperationException("Incomplete object bindings");
+            foreach (string id in aliases.Keys)
+                if (NativeObjects.ContainsKey(id) && !reverse.ContainsKey(NativeObjects[id]))
+                    throw new InvalidOperationException("Object alias collision");
+            foreach (GameObject local in reverse.Keys)
+            {
+                string old = NativeIds[local];
+                NativeObjects.Remove(old); MirrorManaged.Remove(old);
+            }
+            foreach (KeyValuePair<string, GameObject> pair in aliases)
+            {
+                NativeObjects.Add(pair.Key, pair.Value); NativeIds[pair.Value] = pair.Key; MirrorManaged[pair.Key] = true;
+            }
+            return count.ToString(Inv);
+        }
+
+        private static bool Different(Vector3 a, Vector3 b)
+        {
+            return Math.Abs(a.x - b.x) > 0.00001f || Math.Abs(a.y - b.y) > 0.00001f || Math.Abs(a.z - b.z) > 0.00001f;
+        }
+
+        private static void ApplyTransform(GameObject obj, string[] fields, int forwardIndex)
+        {
+            Vector3 position = NativeVector(fields, 4);
+            if (Different(position, obj.Position)) obj.SetPosition(position);
+            if (fields.Length < forwardIndex + 3) return;
+            Vector3 forward = NativeVector(fields, forwardIndex);
+            if (Different(forward, obj.ForwardVector)) obj.SetForward(forward);
+        }
+
         private static string MirrorOperation(string op, string[] p)
         {
+            if (op == "mirror_bind_bulk") return BindCatalog(p);
             if (op == "mirror_status") return B64(sMirrorEpoch ?? "") + "\t" + sMirrorRevision.ToString(Inv);
             if (op == "bind")
             {
@@ -127,12 +181,12 @@ namespace Sims3Coop
                         Household household = null;
                         foreach (Household h in Household.sHouseholdList) if (h.HouseholdId.ToString(Inv) == f[1]) { household = h; break; }
                         if (household == null) throw new InvalidOperationException("Mirror household absent");
-                        household.ModifyFamilyFunds(int.Parse(f[2], Inv) - household.FamilyFunds);
+                        int change = int.Parse(f[2], Inv) - household.FamilyFunds;
+                        if (change != 0) household.ModifyFamilyFunds(change);
                     }
                     else if (f[0] == "S")
                     {
-                        Sim sim = NativeActor(f[1], f[2]); sim.SetPosition(NativeVector(f, 4));
-                        if (f.Length >= 16) sim.SetForward(NativeVector(f, 13));
+                        Sim sim = NativeActor(f[1], f[2]);
                         for (int i = 0; i < NativeMotives.Length; i++) if (sim.Motives != null) sim.Motives.SetValue(NativeMotives[i], Coordinate(f[7 + i]));
                     }
                     else if (f[0] == "O")
@@ -145,22 +199,25 @@ namespace Sims3Coop
                             if (obj == null) throw new InvalidOperationException("Object creation failed");
                             NativeObjects[f[1]] = obj; NativeIds[obj] = f[1]; MirrorManaged[f[1]] = true;
                         }
-                        obj.SetPosition(NativeVector(f, 4));
-                        if (f.Length >= 13) AdoptObjectIdentity(obj, f[12]);
-                        if (f.Length >= 12) obj.SetForward(NativeVector(f, 9));
+                        if (f.Length >= 13 && ObjectIdentity(obj) != f[12]) AdoptObjectIdentity(obj, f[12]);
                         if (obj.Charred != (f[7] == "1") && ScalarProperty(obj, "Charred") == null) throw new InvalidOperationException("Charred state has no supported setter");
                     }
                 }
-                ApplyPlacements(lines);
+                ApplyPlacements(placements);
                 foreach (string line in lines)
                 {
                     if (line.Length == 0) continue;
                     string[] f = line.Split('\t');
-                    if (f[0] == "P")
+                    // The parent drives attached objects and held props. Transform
+                    // free objects only after leaving their previous owner.
+                    if ((f[0] == "S" || f[0] == "O") && !placements.ContainsKey(f[1]))
+                        ApplyTransform(NativeTarget(f[1]), f, f[0] == "S" ? 13 : 9);
+                    else if (f[0] == "P")
                     {
                         GameObject obj = NativeTarget(f[1]); PropertyInfo property = ScalarProperty(obj, f[2]);
                         if (property == null) throw new InvalidOperationException("Object scalar codec mismatch");
-                        property.SetValue(obj, DecodeVisual(Encoding.UTF8.GetString(Convert.FromBase64String(f[3])), property.PropertyType), null);
+                        object value = DecodeVisual(Encoding.UTF8.GetString(Convert.FromBase64String(f[3])), property.PropertyType);
+                        if (!object.Equals(property.GetValue(obj, null), value)) property.SetValue(obj, value, null);
                     }
                 }
                 if (!sPresentationReady || sVisualApplied < visualFloor)

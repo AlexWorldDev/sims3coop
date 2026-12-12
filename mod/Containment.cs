@@ -120,8 +120,7 @@ namespace Sims3Coop
                 else if (f[0] == "A")
                 {
                     if ((f.Length != 5 && f.Length != 6) || placements.ContainsKey(f[1]) || f[1] == f[2] || (f[4] != "0" && f[4] != "1") || (f.Length == 6 && f[5] != "0" && f[5] != "1")) throw new InvalidOperationException("Invalid slot attachment");
-                    if (f[4] == "1") throw new InvalidOperationException("Bone attachment requires a relative transform codec");
-                    Placement p = new Placement(); p.Child = f[1]; p.Parent = f[2]; p.Slot = uint.Parse(f[3], Inv); p.Bone = false; p.Occupy = f.Length == 5 || f[5] == "1";
+                    Placement p = new Placement(); p.Child = f[1]; p.Parent = f[2]; p.Slot = uint.Parse(f[3], Inv); p.Bone = f[4] == "1"; p.Occupy = !p.Bone && (f.Length == 5 || f[5] == "1");
                     string key = p.Parent + ":" + f[3];
                     if (p.Occupy && slots.ContainsKey(key)) throw new InvalidOperationException("Two items occupy the same slot");
                     if (p.Occupy) slots.Add(key, true);
@@ -141,9 +140,8 @@ namespace Sims3Coop
             return placements;
         }
 
-        private static void ApplyPlacements(string[] lines)
+        private static void ApplyPlacements(Dictionary<string, Placement> desired)
         {
-            Dictionary<string, Placement> desired = ParsePlacements(lines);
             // First take objects out of old owners. Never use normal TryToAdd: the
             // game may purge objects in an NPC inventory; temporary insertion avoids it.
             List<string> managedIds = new List<string>(MirrorManaged.Keys);
@@ -190,8 +188,16 @@ namespace Sims3Coop
                         bool bone = false; ObjectGuid parent = Slots.GetParentId(item.ObjectId);
                         uint slot = parent.IsValid ? (uint)Slots.GetParentSlot(item.ObjectId, ref bone) : 0;
                         bool occupy = parent.IsValid && !bone && Slots.GetContainedObject(parent, slot).Value == item.ObjectId.Value;
-                        if (!parent.IsValid || parent.Value != owner.ObjectId.Value || slot != p.Slot || bone || occupy != p.Occupy)
-                            if ((int)Slots.AttachToSlot(item.ObjectId, owner.ObjectId, p.Slot, p.Occupy, false) != 0) throw new InvalidOperationException("Native slot attachment refused");
+                        if (!parent.IsValid || parent.Value != owner.ObjectId.Value || slot != p.Slot || bone != p.Bone || occupy != p.Occupy)
+                        {
+                            // Preserve saved grip transforms when already attached. For
+                            // a new grip the stream currently provides the bone only.
+                            Vector3 offset = new Vector3(0, 0, 0), axis = new Vector3(0, 1, 0);
+                            bool attached = p.Bone
+                                ? Slots.IsSuccess(Slots.AttachToBone(item.ObjectId, owner.ObjectId, p.Slot, false, ref offset, ref axis, 0f))
+                                : Slots.IsSuccess(Slots.AttachToSlot(item.ObjectId, owner.ObjectId, p.Slot, p.Occupy, false));
+                            if (!attached) throw new InvalidOperationException("Native attachment refused: " + p.Child);
+                        }
                     }
                     done[p.Child] = true; pending.RemoveAt(i); progress = true;
                 }
