@@ -38,10 +38,12 @@ def parse_capture(text):
                 sim["forward"] = list(map(float, parts[13:16]))
             world["sims"].append(sim)
             sims[sim["id"]] = sim
-        elif parts[0] == "Q" and len(parts) == 5:
+        elif parts[0] == "Q" and len(parts) in (5, 12):
             if parts[1] not in sims:
                 raise ProtocolError("native queue references absent sim")
             sims[parts[1]]["queue"].append({"id": parts[2], "definition": un64(parts[3]), "stage": parts[4]})
+            if len(parts) == 12:
+                sims[parts[1]]["queue"][-1].update(caption=un64(parts[5]), target=parts[6], group=parts[7], hidden=parts[8] == "1", progress=float(parts[9]), nested=parts[10] == "1", cancellable=parts[11] == "1")
         elif parts[0] == "O" and len(parts) in (9, 12):
             obj = {"id": parts[1], "resource": un64(parts[2]), "lot": parts[3],
                                      "position": [float(v) for v in parts[4:7]],
@@ -172,6 +174,9 @@ class NativeHost:
                 parts += [action["target"]]
                 if kind == "interact":
                     parts += [action["definition"]]
+                    if "choice" in action:
+                        choice = action["choice"]
+                        parts += [base64.b64encode(v.encode()).decode() for v in (choice["caption"], "\n".join(choice["path"]), choice["variant"], "\n".join(choice["selected"]) + ("\n" if choice["selected"] else ""))]
             elif kind == "cancel":
                 parts += [action["interaction"]]
         try:

@@ -67,6 +67,8 @@ def parser():
     build.add_argument("--game-bin", required=True)
     engine_build = sub.add_parser("build-engine", help="Prepare a separate experimental queue/heartbeat/funds core override")
     engine_build.add_argument("--game-bin", required=True)
+    installer = sub.add_parser("install", help="Install local experimental builds, checking script resource conflicts")
+    installer.add_argument("--mods", required=True)
     demo = sub.add_parser("demo", help="Exercise two synthetic households over real TCP; no game")
     demo.add_argument("--seconds", type=float, default=3)
     sub.add_parser("authority-demo", help="Test interactions/objects/time/save over v2 using a synthetic engine")
@@ -140,6 +142,9 @@ def main(argv=None):
         elif args.command == "build-engine":
             from .build import build_engine_patch
             print("Prepared a separate local engine override:", build_engine_patch(args.game_bin))
+        elif args.command == "install":
+            from .install import install
+            print("Installed packages; backups:", install(args.mods))
         elif args.command == "demo":
             from .demo import demo
             asyncio.run(demo(args.seconds))

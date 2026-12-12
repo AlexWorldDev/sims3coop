@@ -67,6 +67,8 @@ def encode_frame(world):
     rows += [["H", h["id"], h["funds"], h.get("home_lot", "0")] for h in world["households"]]
     for sim in world["sims"]:
         rows.append(["S", sim["id"], sim["household"], sim["lot"], *sim["position"], *[sim.get("motives", {}).get(m, 0) for m in MOTIVES], *sim.get("forward", [0, 0, 1])])
+        for item in sim.get("queue", []):
+            rows.append(["Q", sim["id"], item["id"], b64(item["definition"]), item["stage"], b64(item.get("caption", item["definition"])), item.get("target", "0"), item.get("group", item["id"]), int(item.get("hidden", False)), item.get("progress", -1), int(item.get("nested", False)), int(item.get("cancellable", True))])
     for obj in world["objects"]:
         state = obj.get("state", {})
         rows.append(["O", obj["id"], b64(obj["resource"]), obj["lot"], *obj["position"], int(state.get("charred", False)), int(state.get("inventory", False)), *obj.get("forward", [0, 0, 1])])
@@ -150,10 +152,18 @@ class NativeGuest:
         result = []
         for line in lines:
             p = line.split("\t")
+            if len(p) == 2 and p[0] == "E":
+                import logging
+                logging.getLogger("sims3coop").warning("Guest input rejected locally: %s", un64(p[1]))
+                continue
             if len(p) == 6 and p[1] == "go_here":
                 action = {"kind": "go_here", "actor": p[2], "position": list(map(float, p[3:6]))}
-            elif len(p) == 5 and p[1] == "interact":
+            elif len(p) in (5, 9) and p[1] == "interact":
                 action = {"kind": "interact", "actor": p[2], "target": p[3], "definition": un64(p[4])}
+                if len(p) == 9:
+                    action["choice"] = {"caption": un64(p[5]), "path": un64(p[6]).splitlines(), "variant": un64(p[7]), "selected": un64(p[8]).splitlines()}
+            elif len(p) == 4 and p[1] == "cancel":
+                action = {"kind": "cancel", "actor": p[2], "interaction": p[3]}
             else:
                 raise ProtocolError("unsupported intercepted input")
             result.append((int(p[0]), action))

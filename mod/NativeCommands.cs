@@ -37,6 +37,8 @@ namespace Sims3Coop
         {
             ConfigureGate(false);
             GuestIntents.Clear(); sIntentSequence = 0; sGuestFault = null; sGuestHousehold = 0; sApplyDepth = 0;
+            HudQueues.Clear(); HudCancels.Clear();
+            FrozenGuests.Clear();
             sSpeedVote = -1;
             VisualTape.Clear(); ReplayDrivers.Clear(); ReplayAnimatedObjects.Clear(); sVisualSequence = sVisualApplied = 0; sVisualFault = null;
             MirrorManaged.Clear(); sMirrorBuffer = null; sMirrorEpoch = null; sMirrorRevision = 0;
@@ -90,7 +92,7 @@ namespace Sims3Coop
             }
         }
 
-        private static string B64(string text) { return Convert.ToBase64String(Encoding.UTF8.GetBytes(text ?? "")); }
+        private static string B64(string text) { return Encode64(Encoding.UTF8.GetBytes(text ?? "")); }
         private static string F(float value) { return value.ToString("R", Inv); }
         private static Vector3 NativeVector(string[] parts, int offset)
         { return new Vector3(Coordinate(parts[offset]), Coordinate(parts[offset + 1]), Coordinate(parts[offset + 2])); }
@@ -132,10 +134,11 @@ namespace Sims3Coop
 
         private static string NativeOperation(string op, string[] p)
         {
-            if (op == "info") return "backend-v4\tgo_here,interact,cancel,menu,move_object,save\tinput_gate=" + (GateAvailable() ? "installed" : "missing") + "\tobject_mirror=transforms-scalars-lifecycle\tcontainers=inventory-slot\tanimation_mirror=" + (InstallBoundaries() ? "boundary-stream" : "missing") + "\tworld_gate=partial";
+            if (op == "info") return "backend-v5\tgo_here,interact,cancel,menu,move_object,save\tinput_gate=" + (GateAvailable() ? "installed" : "missing") + "\tobject_mirror=transforms-scalars-lifecycle\tcontainers=inventory-slot\tanimation_mirror=" + (InstallBoundaries() ? "boundary-stream" : "missing") + "\thud_queue=display-cancel\tmenus=variants-picker-objects\tworld_gate=alarm-dispatch-execution-motive-partial";
             if (op == "role")
             {
                 if (p.Length != 1 || (p[0] != "host" && p[0] != "off" && p[0] != "guest")) throw new InvalidOperationException("Unsupported native role");
+                if (sNativeRole == "guest" && p[0] != "guest") throw new InvalidOperationException("Reload a checkpoint before leaving the guest simulation role");
                 if (p[0] == "guest" && Household.ActiveHousehold == null) throw new InvalidOperationException("Select the guest household first");
                 ConfigureGate(p[0] == "guest");
                 sGuestHousehold = p[0] == "guest" ? Household.ActiveHousehold.HouseholdId : 0;
@@ -208,7 +211,7 @@ namespace Sims3Coop
             if (op == "menu" || op == "interact")
             {
                 GameObject target = NativeTarget(p[2]);
-                List<InteractionObjectPair> pairs = target.InInventory ? target.GetAllInventoryInteractionsForActor(actor) : target.GetAllInteractionsForActor(actor);
+                List<InteractionObjectPair> pairs = target.Charred ? target.GetCharredInteractions(actor) : target.InInventory ? target.GetAllInventoryInteractionsForActor(actor) : target.GetAllInteractionsForActor(actor);
                 StringBuilder choices = new StringBuilder();
                 InteractionDefinition selected = null;
                 int count = 0;
@@ -216,7 +219,7 @@ namespace Sims3Coop
                 {
                     string name = pair.InteractionDefinition.GetType().FullName;
                     choices.Append(B64(name)).Append('\n');
-                    if (op == "interact" && name == p[3]) { selected = pair.InteractionDefinition; count++; }
+                    if (op == "interact" && name == p[3] && (p.Length == 4 || Choice(pair.InteractionDefinition, actor, target, pair) == p[4] + "\t" + p[5] + "\t" + p[6])) { selected = pair.InteractionDefinition; count++; }
                 }
                 if (op == "menu") return B64(choices.ToString());
                 // Ambiguous menus/pickers are refused; do not guess a variant or run a
@@ -224,6 +227,7 @@ namespace Sims3Coop
                 if (count != 1) throw new InvalidOperationException("Native interaction definition absent or ambiguous");
                 InteractionInstance instance = selected.CreateInstance(target, actor,
                     new InteractionPriority(InteractionPriorityLevel.UserDirected), false, true);
+                if (instance != null && p.Length == 8) instance.SelectedObjects = ResolveSelected(p[7]);
                 if (instance == null || !actor.InteractionQueue.Add(instance)) throw new InvalidOperationException("Native interaction queue rejected action");
                 return instance.Id.ToString(Inv);
             }
@@ -260,8 +264,7 @@ namespace Sims3Coop
                 output.Append('\n');
                 if (sim.InteractionQueue != null)
                     foreach (InteractionInstance interaction in sim.InteractionQueue.InteractionList)
-                        output.Append("Q\t").Append(sim.SimDescription.SimDescriptionId.ToString(Inv)).Append('\t').Append(interaction.Id.ToString(Inv)).Append('\t')
-                            .Append(B64(interaction.InteractionDefinition.GetType().FullName)).Append('\t').Append(interaction == sim.CurrentInteraction ? "running" : "queued").Append('\n');
+                        CaptureQueue(output, sim, interaction);
             }
             ContainmentCapture containment = CaptureContainment();
             foreach (GameObject obj in containment.Entities)

@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using Sims3.Gameplay;
 using Sims3.Gameplay.Actors;
 using Sims3.Gameplay.CAS;
 using Sims3.Gameplay.Core;
@@ -79,6 +80,7 @@ namespace Sims3Coop
                     if (own == null) { Release(); Publish("ERROR|Load an active household"); return; }
                     ApplyIncoming(own);
                     NativeWatchdog();
+                    SuppressGuestMotives();
                     if ((DateTime.UtcNow - sLastCommand).TotalSeconds > 3) Release();
                     Publish(Capture(own));
                 }
@@ -130,7 +132,7 @@ namespace Sims3Coop
             return "STATE|" + sEpoch.ToString(Inv) + "|" + sTick.ToString(Inv) + "|" +
                 own.HouseholdId.ToString(Inv) + "|" + own.FamilyFunds.ToString(Inv) + "|" +
                 Clean(own.Name) + "|" + sims.ToString() + "|" + sMissing.ToString(Inv) +
-                (sNativeReply == null ? "" : "|" + Convert.ToBase64String(Encoding.UTF8.GetBytes(sNativeReply)));
+                (sNativeReply == null ? "" : "|" + Encode64(Encoding.UTF8.GetBytes(sNativeReply)));
         }
 
         private sealed class Target

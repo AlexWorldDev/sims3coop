@@ -76,8 +76,9 @@ def build_engine_patch(game_bin):
     # First build/extract/validate the script mod using the same game libraries.
     build(game_bin)
     patcher = ROOT / "tools/EnginePatcher/bin/Release/net6.0/EnginePatcher.dll"
-    directory = ROOT / "build/engine-patch"
-    directory.mkdir(exist_ok=True)
+    import uuid
+    directory = ROOT / "build" / ("engine-patch-" + uuid.uuid4().hex)
+    directory.mkdir()
     package = Package(str(Path(game_bin) / "gameplay.package"))
     for i, entry in enumerate(package.find(TYPE_S3SA)):
         original = ROOT / "refs" / f"gameplay_{i:02}.dll"

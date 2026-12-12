@@ -4,6 +4,86 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 
+public abstract class FixtureUIBase : Sims3.UI.Hud.IInteractionInstance
+{
+    private Sims3.Gameplay.Interactions.InteractionInstance Self { get { return (Sims3.Gameplay.Interactions.InteractionInstance)this; } }
+    public ulong Id { get { return Self.Id; } }
+    public ulong GroupId { get { return Id; } }
+    public Sims3.UI.Hud.ITone CurrentITone { get; set; }
+    public bool Cancelled { get { return false; } }
+    public bool Autonomous { get { return false; } }
+    public bool Hidden { get; set; }
+    public bool UpdateCaption { get; set; }
+    public List<Sims3.UI.Hud.IStage> IStages { get { return new List<Sims3.UI.Hud.IStage>(); } }
+    public Sims3.UI.Hud.IStage ActiveIStage { get; set; }
+    public bool StandardEntryCalled { get { return true; } }
+    public object IInstanceActor { get { return Self.InstanceActor; } }
+    public bool IsWorkingInCareerInteraction { get { return false; } }
+    public bool IsSocialInteraction { get { return false; } }
+    public string DefaultToneText { get { return ""; } }
+    public string DefaultToneDescription { get { return ""; } }
+    public Sims3.UI.CAS.ISimDescription TargetActorSimDescription { get { return null; } }
+    public Sims3.SimIFace.ObjectGuid InstanceActorGuid { get { return ((Sims3.Gameplay.Actors.Sim)Self.InstanceActor).ObjectId; } }
+    public List<Sims3.UI.Hud.InteractionToneDisplay> AvailableTonesForDisplay() { return null; }
+    public string GetInteractionNameForUI() { return Self.InteractionDefinition.GetType().Name; }
+    public void RemoveInteractionByRef() { }
+    public Sims3.SimIFace.ThumbnailKey GetIconKey() { return new Sims3.SimIFace.ThumbnailKey(); }
+}
+public class FixtureChoice : Sims3.Gameplay.Interactions.InteractionDefinition
+{
+    public int Variant;
+    public FixtureChoice(int variant) { Variant=variant; }
+    public override string GetInteractionName(Sims3.Gameplay.Actors.Sim actor,Sims3.Gameplay.Interfaces.IGameObject target,Sims3.Gameplay.Autonomy.InteractionObjectPair pair) { return "Read"; }
+    public override string[] GetPath(bool female) { return new string[]{"Books"}; }
+}
+public static class FixtureWorld { public static int Ticks; public static void Tick() { Ticks++; } }
+namespace Sims3.UI.CAS { public interface ISimDescription { } }
+namespace Sims3.SimIFace { public struct ThumbnailKey { } }
+namespace Sims3.UI.Hud
+{
+    public interface ITone { }
+    public class InteractionToneDisplay { }
+    public interface IStage
+    {
+        bool VisibleProgress { get; } bool Selectable { get; }
+        bool IsComplete(IInteractionInstance i); float TotalTime(); float PortionComplete(IInteractionInstance i);
+        float TimeRemaining(IInteractionInstance i); Sims3.SimIFace.ResourceKey GetIconKey();
+    }
+    public interface IInteractionInstance
+    {
+        ulong Id { get; } ulong GroupId { get; } ITone CurrentITone { get; set; }
+        bool Cancelled { get; } bool Autonomous { get; } bool Hidden { get; set; } bool UpdateCaption { get; set; }
+        List<IStage> IStages { get; } IStage ActiveIStage { get; set; } bool StandardEntryCalled { get; }
+        object IInstanceActor { get; } bool IsWorkingInCareerInteraction { get; } bool IsSocialInteraction { get; }
+        string DefaultToneText { get; } string DefaultToneDescription { get; } Sims3.UI.CAS.ISimDescription TargetActorSimDescription { get; }
+        Sims3.SimIFace.ObjectGuid InstanceActorGuid { get; } List<InteractionToneDisplay> AvailableTonesForDisplay();
+        string GetInteractionNameForUI(); void RemoveInteractionByRef(); Sims3.SimIFace.ThumbnailKey GetIconKey();
+    }
+}
+namespace Sims3.Gameplay.UI
+{
+    public class HudModel
+    {
+        public int Refreshes;
+        public void OnInteractionQueueDirtied() { Refreshes++; }
+        public List<Sims3.UI.Hud.IInteractionInstance> GetInteractionList()
+        { var list=new List<Sims3.UI.Hud.IInteractionInstance>(); foreach(var item in Sims3.Gameplay.Actors.Sim.ActiveActor.InteractionQueue.InteractionList) list.Add(item); return list; }
+        public Sims3.UI.Hud.IInteractionInstance GetCurrentInteraction() { return Sims3.Gameplay.Actors.Sim.ActiveActor.CurrentInteraction; }
+        public bool IsInteractionCancellableByPlayer(ulong id) { return true; }
+        public bool CancelInteraction(ulong id) { return false; }
+        public bool IsNestedInteractionForCurrentPosture(Sims3.UI.Hud.IInteractionInstance item) { return false; }
+    }
+}
+namespace Sims3.Gameplay.Utilities
+{
+    public delegate void AlarmCallback();
+    public class AlarmManager
+    {
+        public AlarmCallback Callback;
+        public void Simulate() { if(Callback!=null) Callback(); }
+    }
+}
+
 namespace Sims3.SimIFace
 {
     [AttributeUsage(AttributeTargets.All)] public sealed class TunableAttribute : Attribute { }
@@ -54,13 +134,16 @@ namespace Sims3.SimIFace
     public static class StopWatch { public enum TickStyles { Seconds } }
     public static class Simulator
     {
-        public static Queue<Sims3.Gameplay.Utilities.OneShotFunctionTask> Tasks = new Queue<Sims3.Gameplay.Utilities.OneShotFunctionTask>();
-        public static void AddObject(object task) { Tasks.Enqueue((Sims3.Gameplay.Utilities.OneShotFunctionTask)task); }
+        public static Queue<Sims3.Gameplay.OneShotFunctionTask> Tasks = new Queue<Sims3.Gameplay.OneShotFunctionTask>();
+        public static void AddObject(object task) { Tasks.Enqueue((Sims3.Gameplay.OneShotFunctionTask)task); }
     }
 }
 namespace Sims3.Gameplay.Utilities
 {
     public static class SimClock { public static long CurrentTicks = 1000; public static Sims3.SimIFace.DateAndTime StartTime; }
+}
+namespace Sims3.Gameplay
+{
     public delegate void Function();
     public class OneShotFunctionTask
     {
@@ -118,9 +201,11 @@ namespace Sims3.Gameplay.Actors
         public void IncrementAutonomyDisabled() { Disabled++; }
         public void DecrementAutonomyDisabled() { Disabled--; }
     }
-    public class MotivesDouble { public float GetValue(Sims3.Gameplay.ActorSystems.CommodityKind kind) { return 20; } public void SetValue(Sims3.Gameplay.ActorSystems.CommodityKind kind, float value) { } }
+    public class MotivesDouble { public bool Frozen; public void FreezeDecayEverythingExcept(bool value) { Frozen=value; } public float GetValue(Sims3.Gameplay.ActorSystems.CommodityKind kind) { return 20; } public void SetValue(Sims3.Gameplay.ActorSystems.CommodityKind kind, float value) { } }
     public class Sim : Sims3.Gameplay.Abstracts.GameObject
     {
+        public static Sim ActiveActor;
+        public bool IsFemale;
         public Sim() { Inventory=new Sims3.Gameplay.Inventory(this); }
         public Sims3.Gameplay.CAS.SimDescription SimDescription;
         public Sims3.Gameplay.CAS.Household Household;
@@ -145,20 +230,23 @@ namespace Sims3.Gameplay.Abstracts
         public Sims3.Gameplay.ObjectComponents.ItemComponent ItemComp;
         Sims3.SimIFace.ObjectGuid Sims3.Gameplay.Interfaces.IGameObject.ObjectId { get { return ObjectId; } }
         Sims3.Gameplay.ObjectComponents.ItemComponent Sims3.Gameplay.Interfaces.IGameObject.ItemComp { get { return ItemComp; } }
+        public Sims3.SimIFace.ThumbnailKey GetThumbnailKey() { return new Sims3.SimIFace.ThumbnailKey(); }
         public bool IsOn { get; set; }
         public Sims3.SimIFace.ResourceKey Resource = new Sims3.SimIFace.ResourceKey(1,2,3);
         public void SetPosition(Sims3.SimIFace.Vector3 position) { Position = position; }
         public void SetForward(Sims3.SimIFace.Vector3 value) { ForwardVector = value; }
         public void Destroy() { if(ItemComp.InventoryParent!=null) ItemComp.InventoryParent.TryToRemove(this,false); Sims3.SimIFace.Slots.DetachFromSlot(ObjectId); HasBeenDestroyed=true; Sims3.Gameplay.Queries.All.Remove(this); }
         public Sims3.SimIFace.ResourceKey GetResourceKey() { return Resource; }
-        public List<Sims3.Gameplay.Interactions.InteractionObjectPair> GetAllInteractionsForActor(Sims3.Gameplay.Actors.Sim actor)
-        { return new List<Sims3.Gameplay.Interactions.InteractionObjectPair>(); }
-        public List<Sims3.Gameplay.Interactions.InteractionObjectPair> GetAllInventoryInteractionsForActor(Sims3.Gameplay.Actors.Sim actor)
+        public List<Sims3.Gameplay.Autonomy.InteractionObjectPair> GetAllInteractionsForActor(Sims3.Gameplay.Actors.Sim actor)
+        { return new List<Sims3.Gameplay.Autonomy.InteractionObjectPair> { new Sims3.Gameplay.Autonomy.InteractionObjectPair { InteractionDefinition=new FixtureChoice(1), Target=this }, new Sims3.Gameplay.Autonomy.InteractionObjectPair { InteractionDefinition=new FixtureChoice(2), Target=this } }; }
+        public List<Sims3.Gameplay.Autonomy.InteractionObjectPair> GetAllInventoryInteractionsForActor(Sims3.Gameplay.Actors.Sim actor)
         { return GetAllInteractionsForActor(actor); }
+        public List<Sims3.Gameplay.Autonomy.InteractionObjectPair> GetCharredInteractions(Sims3.Gameplay.Actors.Sim actor) { return GetAllInteractionsForActor(actor); }
     }
 }
 namespace Sims3.Gameplay.Autonomy
 {
+    public class InteractionObjectPair { public Sims3.Gameplay.Interactions.InteractionDefinition InteractionDefinition; public Sims3.Gameplay.Interfaces.IGameObject Target; }
     public class Autonomy { public int Updates; public void Update() { Updates++; } }
     public enum InteractionPriorityLevel { UserDirected }
     public class InteractionPriority { public InteractionPriority(InteractionPriorityLevel level) { } }
@@ -169,6 +257,7 @@ namespace Sims3.Gameplay.ActorSystems
     public class InteractionQueue
     {
         public List<Sims3.Gameplay.Interactions.InteractionInstance> InteractionList = new List<Sims3.Gameplay.Interactions.InteractionInstance>();
+        public bool ProcessOne() { return InteractionList.Count > 0 && InteractionList[0].Run(); }
         public void CancelAllInteractions() { InteractionList.Clear(); }
         public bool Add(Sims3.Gameplay.Interactions.InteractionInstance interaction) { return InsertInteraction(interaction, InteractionList.Count); }
         private bool InsertInteraction(Sims3.Gameplay.Interactions.InteractionInstance interaction, int index) { InteractionList.Insert(index, interaction); return true; }
@@ -177,10 +266,12 @@ namespace Sims3.Gameplay.ActorSystems
 }
 namespace Sims3.Gameplay.Interactions
 {
-    public class InteractionInstance { public ulong Id; public InteractionDefinition InteractionDefinition; public object InstanceActor; public Sims3.Gameplay.Abstracts.GameObject Target; public int mFlags; }
-    public class InteractionObjectPair { public InteractionDefinition InteractionDefinition; }
+    public class InteractionInstance : FixtureUIBase { public bool RunInteraction() { return Run(); } public static int Runs; public virtual bool Run() { Runs++; return true; } public List<object> SelectedObjects; public Sims3.Gameplay.Autonomy.InteractionObjectPair InteractionObjectPair; public ulong Id; public InteractionDefinition InteractionDefinition; public object InstanceActor; public Sims3.Gameplay.Abstracts.GameObject Target; public int mFlags; }
+
     public class InteractionDefinition
     {
+        public virtual string GetInteractionName(Sims3.Gameplay.Actors.Sim actor,Sims3.Gameplay.Interfaces.IGameObject target,Sims3.Gameplay.Autonomy.InteractionObjectPair pair) { return GetType().Name; }
+        public virtual string[] GetPath(bool female) { return new string[0]; }
         private static ulong sNext;
         protected static ulong Next() { return ++sNext; }
         public virtual InteractionInstance CreateInstance(Sims3.Gameplay.Abstracts.GameObject target, Sims3.Gameplay.Actors.Sim actor, Sims3.Gameplay.Autonomy.InteractionPriority priority, bool a, bool b)
@@ -236,6 +327,8 @@ namespace Sims3.UI
     public class Responder
     {
         public static Responder Instance = new Responder();
+        public Sims3.Gameplay.UI.HudModel HudModel = new Sims3.Gameplay.UI.HudModel();
+        public static int UiTicks; public void Tick() { UiTicks++; }
         public OptionsDouble OptionsModel = new OptionsDouble();
     }
 }
@@ -282,6 +375,7 @@ internal static class SyntheticGame
         Sims3.Gameplay.CAS.Household.sHouseholdList.Add(remote);
         var one = MakeSim(second ? 2001UL : 1001UL, own, second ? 999UL : 11UL);
         var two = MakeSim(second ? 1001UL : 2001UL, remote, second ? 11UL : 999UL);
+        Sims3.Gameplay.Actors.Sim.ActiveActor=one;
         own.LotHome=one.LotCurrent; remote.LotHome=two.LotCurrent;
         var lamp=new Sims3.Gameplay.Abstracts.GameObject { ObjectId=new Sims3.SimIFace.ObjectGuid(second ? 9002UL : 9001UL),
             LotCurrent=second ? own.LotHome : remote.LotHome, Position=new Sims3.SimIFace.Vector3(2501,0,500), IsOn=true };
@@ -303,6 +397,29 @@ internal static class SyntheticGame
             lock(input) while(input.Count > 0)
             {
                 string command=input.Dequeue();
+                if(command=="click-menu")
+                {
+                    var definition=new FixtureChoice(2);
+                    var entry=definition.CreateInstance(lamp,one,new Sims3.Gameplay.Autonomy.InteractionPriority(Sims3.Gameplay.Autonomy.InteractionPriorityLevel.UserDirected),false,true);
+                    entry.InteractionObjectPair=new Sims3.Gameplay.Autonomy.InteractionObjectPair { InteractionDefinition=definition, Target=lamp };
+                    entry.SelectedObjects=new List<object>{two}; one.InteractionQueue.Add(entry);
+                }
+                if(command=="queue-running" && two.InteractionQueue.InteractionList.Count>0) two.CurrentInteraction=two.InteractionQueue.InteractionList[0];
+                if(command=="hud-cancel")
+                {
+                    var hud=Sims3.UI.Responder.Instance.HudModel; var queue=hud.GetInteractionList();
+                    if(queue.Count>0) hud.CancelInteraction(queue[0].Id);
+                }
+                if(command=="probe")
+                {
+                    one.InteractionQueue.ProcessOne(); two.InteractionQueue.ProcessOne();
+                    new Sims3.Gameplay.Utilities.AlarmManager { Callback=FixtureWorld.Tick }.Simulate();
+                    new Sims3.Gameplay.Utilities.AlarmManager { Callback=Sims3.UI.Responder.Instance.Tick }.Simulate();
+                    var hud=Sims3.UI.Responder.Instance.HudModel; var queue=hud.GetInteractionList();
+                    Console.WriteLine("PROBE|"+Sims3.Gameplay.Interactions.InteractionInstance.Runs+"|"+FixtureWorld.Ticks+"|"+Sims3.UI.Responder.UiTicks+"|"+one.Motives.Frozen+"|"+queue.Count+"|"+(hud.GetCurrentInteraction()==null ? "none" : hud.GetCurrentInteraction().Id.ToString()));
+                    foreach(var entry in two.InteractionQueue.InteractionList)
+                        if(entry.InteractionDefinition is FixtureChoice) Console.WriteLine("CHOICE|"+((FixtureChoice)entry.InteractionDefinition).Variant+"|"+((Sims3.Gameplay.Actors.Sim)entry.SelectedObjects[0]).SimDescription.SimDescriptionId);
+                }
                 if(command=="click-route")
                 {
                     var definition=Sims3.Gameplay.Core.Terrain.GoHere.GetSingleton(one,new Sims3.SimIFace.Vector3(4500,0,700));

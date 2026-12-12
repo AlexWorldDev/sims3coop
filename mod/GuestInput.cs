@@ -19,13 +19,20 @@ namespace Sims3Coop
         private static readonly SortedDictionary<long, string> GuestIntents = new SortedDictionary<long, string>();
         private static string sGuestFault;
         private static int sSpeedVote = -1;
+        private static readonly Dictionary<Sim, bool> FrozenGuests = new Dictionary<Sim, bool>();
+        private static void SuppressGuestMotives()
+        {
+            if (sNativeRole != "guest") return;
+            foreach (Sim sim in LotManager.Actors) if (sim != null && sim.Motives != null && !FrozenGuests.ContainsKey(sim))
+            { sim.Motives.FreezeDecayEverythingExcept(true); FrozenGuests.Add(sim, true); }
+        }
 
         private static bool GateAvailable()
         {
             Type type = typeof(InteractionInstance).Assembly.GetType("Sims3Coop.Injected.AuthorityGate", false);
             if (type == null) return false;
             FieldInfo version = type.GetField("Version");
-            return version != null && Convert.ToInt32(version.GetValue(null)) == 3 &&
+            return version != null && Convert.ToInt32(version.GetValue(null)) == 4 && type.GetField("HudList") != null && type.GetField("Alarm") != null && type.GetField("Execute") != null &&
                 type.GetField("Queue") != null && type.GetField("Heartbeat") != null && type.GetField("Funds") != null && type.GetField("Speed") != null && type.GetField("Inventory") != null;
         }
 
@@ -40,6 +47,9 @@ namespace Sims3Coop
                     sGateType.GetField("Funds").SetValue(null, null);
                     sGateType.GetField("Speed").SetValue(null, null);
                     sGateType.GetField("Inventory").SetValue(null, null);
+                    sGateType.GetField("Alarm").SetValue(null, null);
+                    sGateType.GetField("Execute").SetValue(null, null);
+                    ConfigureHud(sGateType, false);
                 }
                 sGateType = null;
                 return;
@@ -50,6 +60,25 @@ namespace Sims3Coop
             sGateType.GetField("Heartbeat").SetValue(null, new Predicate<object>(GuestEffectsGate));
             sGateType.GetField("Funds").SetValue(null, new Predicate<object>(GuestEffectsGate));
             sGateType.GetField("Inventory").SetValue(null, new Predicate<object>(GuestEffectsGate));
+            sGateType.GetField("Alarm").SetValue(null, new Predicate<object>(GuestAlarmGate));
+            sGateType.GetField("Execute").SetValue(null, new Predicate<object>(GuestExecutionGate));
+            ConfigureHud(sGateType, true);
+        }
+
+        private static bool GuestExecutionGate(object ignored) { return sNativeRole != "guest"; }
+        private static bool GuestAlarmGate(object value)
+        {
+            if (sNativeRole != "guest") return true;
+            Delegate callback = value as Delegate;
+            if (callback == null || callback.Method.DeclaringType == null) return false;
+            string type = callback.Method.DeclaringType.FullName;
+            return type.StartsWith("Sims3.UI.") || (type == "Sims3.Gameplay.UI.HudModel" && callback.Method.Name == "OnMinuteChanged");
+        }
+
+        private static long OfferGuestIntent(string intent)
+        {
+            if (GuestIntents.Count >= 128 || Encoding.UTF8.GetByteCount(intent) > 5500) throw new InvalidOperationException("Guest input backlog or payload limit exceeded");
+            sIntentSequence++; GuestIntents.Add(sIntentSequence, sIntentSequence.ToString(Inv) + "\t" + intent); return sIntentSequence;
         }
 
         private static bool GuestEffectsGate(object ignored) { return sNativeRole != "guest" || sApplyDepth > 0; }
@@ -99,9 +128,9 @@ namespace Sims3Coop
                     GameObjectTarget target = TargetIdentity(entry.Target);
                     if (target == null) { sGuestFault = "Interaction target not bound to host"; return false; }
                     intent = "interact\t" + actorId + "\t" + target.Id + "\t" + B64(definition);
+                    intent += "\t" + Choice(entry.InteractionDefinition, actor, entry.Target, entry.InteractionObjectPair) + "\t" + CaptureSelected(entry);
                 }
-                sIntentSequence++;
-                GuestIntents.Add(sIntentSequence, sIntentSequence.ToString(Inv) + "\t" + intent);
+                OfferGuestIntent(intent);
             }
             catch (Exception ex) { sGuestFault = "Input capture failed: " + ex.GetType().Name; }
             return false;
@@ -135,12 +164,15 @@ namespace Sims3Coop
 
         private static string PollGuestInput()
         {
-            if (sGuestFault != null) throw new InvalidOperationException(sGuestFault);
+            if (sGuestFault != null) { string fault = sGuestFault; sGuestFault = null; return B64("E\t" + B64(fault) + "\n"); }
             StringBuilder output = new StringBuilder();
             int count = 0;
+            int bytes = 0;
             foreach (KeyValuePair<long, string> pair in GuestIntents)
             {
                 if (++count > 8) break;
+                bytes += Encoding.UTF8.GetByteCount(pair.Value) + 1;
+                if (bytes > 6000) break;
                 output.Append(pair.Value).Append('\n');
             }
             return B64(output.ToString());
@@ -152,6 +184,9 @@ namespace Sims3Coop
             List<long> remove = new List<long>();
             foreach (long id in GuestIntents.Keys) if (id <= sequence) remove.Add(id);
             foreach (long id in remove) GuestIntents.Remove(id);
+            List<string> cancelled = new List<string>();
+            foreach (KeyValuePair<string, long> item in HudCancels) if (item.Value <= sequence) cancelled.Add(item.Key);
+            foreach (string key in cancelled) HudCancels.Remove(key);
         }
     }
 }

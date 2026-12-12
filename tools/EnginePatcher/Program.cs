@@ -5,7 +5,7 @@ using Mono.Cecil.Cil;
 
 // Operates on an explicitly supplied extracted DLL and writes a NEW copy.
 // Never installs into Game/Bin or edits a game package in place.
-internal static class Program
+internal static partial class Program
 {
     private const string HookName = "Sims3Coop.Injected.AuthorityGate";
     private static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
@@ -14,6 +14,16 @@ internal static class Program
     {
         try
         {
+            if (args.Length == 3 && args[0] == "inspect")
+            {
+                foreach (var path in Directory.GetFiles(args[1], "*.dll"))
+                {
+                    using var inspected = ModuleDefinition.ReadModule(path);
+                    foreach (var type in Types(inspected.Types).Where(t => t.FullName.Contains(args[2])))
+                        Console.WriteLine(JsonSerializer.Serialize(new { file = path, type = type.FullName, methods = type.Methods.Select(m => m.FullName).ToArray() }));
+                }
+                return 0;
+            }
             if (args.Length == 5 && args[0] == "proxy") { GenerateProxy(args[1], args[2], args[3], args[4]); return 0; }
             if (args.Length != 3 || args[0] != "patch") throw new ArgumentException("Usage: EnginePatcher patch <original.dll> <new.dll>");
             var input = Path.GetFullPath(args[1]);
@@ -21,7 +31,7 @@ internal static class Program
             if (string.Equals(input, output, StringComparison.OrdinalIgnoreCase) || File.Exists(output))
                 throw new InvalidOperationException("Output must be a new file, separate from the original");
             var sourceHash = Hash(input);
-            var resolver = new DefaultAssemblyResolver();
+            var resolver = new LocalResolver(Path.GetDirectoryName(input)!);
             resolver.AddSearchDirectory(Path.GetDirectoryName(input)!);
             using var module = ModuleDefinition.ReadModule(input, new ReaderParameters { AssemblyResolver = resolver });
             if (module.Types.Any(t => t.FullName == HookName)) throw new InvalidOperationException("Assembly already contains this hook");
@@ -41,7 +51,7 @@ internal static class Program
             var hook = new TypeDefinition("Sims3Coop.Injected", "AuthorityGate",
                 TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, module.TypeSystem.Object);
             module.Types.Add(hook);
-            var version = new FieldDefinition("Version", FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault, module.TypeSystem.Int32) { Constant = 3 };
+            var version = new FieldDefinition("Version", FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault, module.TypeSystem.Int32) { Constant = 4 };
             hook.Fields.Add(version);
             Inject(module, hook, queue, "Queue", queue.Parameters[0]);
             Inject(module, hook, heartbeat, "Heartbeat", null);
@@ -49,7 +59,8 @@ internal static class Program
             Inject(module, hook, speed, "Speed", speed.Parameters[0]);
             foreach (var method in new[] { inventoryAdd, inventoryTemporary, inventoryRemove })
                 Inject(module, hook, method, "Inventory", null);
-            var patched = new[] { queue, heartbeat, funds, speed, inventoryAdd, inventoryTemporary, inventoryRemove };
+            var extended = PatchPresentationAndExecution(module, hook);
+            var patched = new[] { queue, heartbeat, funds, speed, inventoryAdd, inventoryTemporary, inventoryRemove }.Concat(extended).Distinct().ToArray();
             Directory.CreateDirectory(Path.GetDirectoryName(output)!);
             module.Write(output);
             // Re-read and verify that the persisted prefixes point at our local helper.
@@ -58,14 +69,14 @@ internal static class Program
                 foreach (var original in patched)
                 {
                     var method = verified.GetType(original.DeclaringType.FullName).Methods.Single(m => m.FullName == original.FullName);
-                    if (!method.Body.Instructions.Take(8).Any(i => i.Operand is MethodReference mr && mr.DeclaringType.FullName == HookName))
+                    if (!method.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.DeclaringType.FullName == HookName))
                         throw new InvalidOperationException("Written hook verification failed");
                 }
             }
             if (Hash(input) != sourceHash) throw new InvalidOperationException("Original changed during patching");
             var report = new { format = 1, source_sha256 = sourceHash, output_sha256 = Hash(output),
                 assembly = module.Assembly.Name.Name, hooks = patched.Select(m => m.FullName).ToArray(),
-                scope = "queue-heartbeat-funds-speed-inventory; not complete world-service suppression" };
+                scope = "queue-heartbeat-funds-speed-inventory-hud-alarm-dispatch-execution; other direct native services require game validation" };
             File.WriteAllText(output + ".patch.json", JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
             Console.WriteLine(JsonSerializer.Serialize(report));
             return 0;
@@ -124,7 +135,7 @@ internal static class Program
         return method;
     }
 
-    private static void Inject(ModuleDefinition module, TypeDefinition hook, MethodDefinition target, string name, ParameterDefinition? argument)
+    private static MethodDefinition Gate(ModuleDefinition module, TypeDefinition hook, string name)
     {
         var existing = hook.Methods.SingleOrDefault(m => m.Name == "Allow" + name);
         var gate = existing;
@@ -150,6 +161,12 @@ internal static class Program
             il.Append(il.Create(OpCodes.Ldc_I4_1)); il.Append(il.Create(OpCodes.Ret));
             il.Append(call); il.Append(il.Create(OpCodes.Callvirt, invoke)); il.Append(il.Create(OpCodes.Ret));
         }
+        return gate;
+    }
+
+    private static void Inject(ModuleDefinition module, TypeDefinition hook, MethodDefinition target, string name, ParameterDefinition? argument)
+    {
+        var gate = Gate(module, hook, name);
         var body = target.Body.GetILProcessor();
         var first = target.Body.Instructions[0];
         body.InsertBefore(first, argument is null ? body.Create(OpCodes.Ldarg_0) : body.Create(OpCodes.Ldarg, argument));

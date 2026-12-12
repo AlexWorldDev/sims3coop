@@ -93,6 +93,52 @@ class NativeGuestTests(unittest.TestCase):
             if line.startswith("CONTAIN|"): value = line.split("|")
         return value
 
+    def test_menu_variants_hud_cancel_and_guest_simulation_suppression(self):
+        async def scenario():
+            host = NativeHost(self.memories[0], self.root / "saves")
+            await host.initialize()
+            guest = NativeGuest(self.memories[1])
+            await guest.apply(await host.capture(), 1)
+            self.command(1, "click-menu")
+            await asyncio.sleep(0.35)
+            inputs = await guest.inputs()
+            self.assertEqual(len(inputs), 1)
+            sequence, action = inputs[0]
+            self.assertEqual(action["choice"]["path"], ["Books"])
+            self.assertEqual(action["choice"]["selected"], ["o:1001"])
+            world = await host.capture()
+            result = await host.execute({"serial": 501, "epoch": world["epoch"], "household": "202", "action": action})
+            self.assertEqual(result["status"], "completed", result)
+            await guest.ack_input(sequence)
+            self.command(0, "queue-running")
+            await asyncio.sleep(0.35)
+            await guest.apply(await host.capture(), 2)
+            self.command(1, "probe"); self.command(0, "probe")
+            await asyncio.sleep(0.35)
+            guest_probe = host_choice = None
+            while not self.logs[1].empty():
+                line = self.logs[1].get_nowait()
+                if line.startswith("PROBE|"): guest_probe = line.split("|")
+            while not self.logs[0].empty():
+                line = self.logs[0].get_nowait()
+                if line.startswith("CHOICE|"): host_choice = line
+            self.assertEqual(guest_probe[1:6], ["0", "0", "1", "True", "1"])
+            self.assertNotEqual(guest_probe[6], "none")
+            self.assertEqual(host_choice, "CHOICE|2|1001")
+            self.command(1, "hud-cancel")
+            await asyncio.sleep(0.35)
+            cancel = (await guest.inputs())[0]
+            self.assertEqual(cancel[1]["kind"], "cancel")
+            await host.execute({"serial": 502, "epoch": world["epoch"], "household": "202", "action": cancel[1]})
+            await guest.ack_input(cancel[0])
+            await guest.apply(await host.capture(), 3)
+            self.command(1, "probe")
+            await asyncio.sleep(0.35)
+            while not self.logs[1].empty():
+                line = self.logs[1].get_nowait()
+                if line.startswith("PROBE|"): self.assertEqual(line.split("|")[5], "0")
+        asyncio.run(scenario())
+
     def test_inventory_transfer_to_other_family_hand_and_world_preserves_identity(self):
         async def scenario():
             host = NativeHost(self.memories[0], self.root / "saves")

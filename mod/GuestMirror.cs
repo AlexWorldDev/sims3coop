@@ -79,6 +79,7 @@ namespace Sims3Coop
             if (sPendingRevision == sMirrorRevision) { sMirrorBuffer = null; return sMirrorRevision.ToString(Inv); }
             string[] lines = sMirrorBuffer.ToString().Split('\n');
             Dictionary<string, Placement> placements = ParsePlacements(lines);
+            Dictionary<string, List<Sims3.UI.Hud.IInteractionInstance>> queues = ParseHudQueues(lines);
             long visualFloor = -1, visualHead = -1;
             Dictionary<string, bool> objects = new Dictionary<string, bool>();
             // Validate identities, numbers and available bindings before touching live state.
@@ -174,6 +175,7 @@ namespace Sims3Coop
                     int speed = int.Parse(clock[4], Inv);
                     Sims3.Gameplay.Gameflow.SetGameSpeed(speed == 0 ? Sims3.SimIFace.Gameflow.GameSpeed.Pause : speed == 1 ? Sims3.SimIFace.Gameflow.GameSpeed.Normal : speed == 2 ? Sims3.SimIFace.Gameflow.GameSpeed.Double : Sims3.SimIFace.Gameflow.GameSpeed.Triple, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates);
                 }
+                PublishHudQueues(queues);
                 sMirrorRevision = sPendingRevision;
                 sMirrorBuffer = null;
                 return sMirrorRevision.ToString(Inv);

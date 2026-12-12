@@ -1,0 +1,6 @@
+HUD interface surface and queue display adapter informed by QueueMirrorItem.cs and NoForkHudModel.cs, Sims3Online.
+Upstream: https://github.com/ObsidianNetwork/Sims3Online
+Commit: c61d0d663a4e7d5a176f4aa8ffeacdcd720b7f2d
+Copyright (c) 2026 Obsidian Network. MIT license, included alongside this file.
+Our adapter uses IL hooks on the existing HudModel, not replacement of its instance.
+No game assemblies or game source are included.

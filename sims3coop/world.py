@@ -101,6 +101,16 @@ def validate_world(source):
             text(interaction.get("definition"), 512, "interaction definition")
             if interaction.get("stage") not in ("queued", "running", "completed", "failed", "cancelled"):
                 raise ProtocolError("invalid interaction stage")
+            for flag in ("hidden", "nested", "cancellable"):
+                if flag in interaction and type(interaction[flag]) is not bool:
+                    raise ProtocolError("invalid HUD flag")
+            progress = interaction.get("progress", -1)
+            if type(progress) not in (int, float) or not math.isfinite(progress) or not -1 <= progress <= 1:
+                raise ProtocolError("invalid HUD progress")
+            if "caption" in interaction and (not isinstance(interaction["caption"], str) or len(interaction["caption"]) > 512):
+                raise ProtocolError("invalid HUD caption")
+        if len({item["id"] for item in queue}) != len(queue):
+            raise ProtocolError("duplicate queue interaction")
     for obj in objects:
         if not isinstance(obj, dict):
             raise ProtocolError("invalid object record")
@@ -187,6 +197,27 @@ def validate_intent(action, household, world, capabilities):
             result["target"] = target
             if kind == "interact":
                 result["definition"] = text(action.get("definition"), 512, "interaction definition")
+                if "choice" in action:
+                    choice = action["choice"]
+                    if not isinstance(choice, dict) or set(choice) != {"caption", "path", "variant", "selected"}:
+                        raise ProtocolError("invalid menu choice")
+                    if any(not isinstance(choice[k], str) or len(choice[k]) > limit for k, limit in (("caption", 512), ("variant", 2048))):
+                        raise ProtocolError("invalid menu variant")
+                    if not isinstance(choice["path"], list) or len(choice["path"]) > 12 or any(not isinstance(p, str) or len(p) > 256 or '\n' in p for p in choice["path"]):
+                        raise ProtocolError("invalid menu path")
+                    if not isinstance(choice["selected"], list) or len(choice["selected"]) > 32:
+                        raise ProtocolError("invalid picker selection")
+                    for selected in choice["selected"]:
+                        if not isinstance(selected, str) or len(selected) < 3:
+                            raise ProtocolError("invalid picker value")
+                        if selected.startswith("o:") and selected[2:] in objects.keys() | sims.keys():
+                            continue
+                        if selected.startswith("d:"):
+                            identifier(selected[2:]); continue
+                        raise ProtocolError("selected object absent or unsupported")
+                    if len(canonical(choice)) > 4000:
+                        raise ProtocolError("menu selection too large")
+                    result["choice"] = copy.deepcopy(choice)
         elif kind == "cancel":
             result["interaction"] = text(action.get("interaction"), 96, "interaction ID")
         return result

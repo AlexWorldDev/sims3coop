@@ -8,7 +8,7 @@ FOLDERS = ["sims3coop", "mod", "tests", "third_party", "tools", "docs", ".github
 
 
 def main():
-    target = ROOT / "release/Sims3Coop-0.4-source.zip"
+    target = ROOT / "release/Sims3Coop-0.5-source.zip"
     target.parent.mkdir(exist_ok=True)
     paths = [ROOT / name for name in FILES]
     for folder in FOLDERS:
