@@ -48,6 +48,20 @@ class NetworkRoom(unittest.IsolatedAsyncioTestCase):
 class SharedHouseholdTests(NetworkRoom):
     shared = True
 
+    async def test_authenticated_probe_does_not_replace_a_player_or_change_speed(self):
+        from sims3coop.client import connect
+        original = dict(self.server.players)
+        await self.host.vote_speed(1)
+        await self.guest.vote_speed(1)
+        await self.guest.wait_world(lambda v: v["speed"] == 1 and v["players"] == 2)
+        invite = self.guest_invite
+        result = await connect("127.0.0.1", self.port, invite, "two", None, invite["manifest"], protocol=2, probe=True)
+        self.assertEqual(result, {"type": "probe", "allow_shared": True})
+        with self.assertRaisesRegex(ProtocolError, "authentication"):
+            await connect("127.0.0.1", self.port, invite, "one", None, invite["manifest"], protocol=2, probe=True)
+        self.assertEqual(self.server.players, original)
+        self.assertEqual(self.server.authority.effective_speed(), 1)
+
     async def test_slow_save_keeps_both_connections_and_defers_input(self):
         save = self.engine.save
         async def slow_save(request):

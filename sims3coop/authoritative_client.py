@@ -34,6 +34,7 @@ class AuthoritativeClient:
         self.error = None
         self.result_cursor = 0
         self.last_send = time.monotonic()
+        self.display_status = None
         self.receiver = asyncio.create_task(self.receive())
 
     @classmethod
@@ -67,6 +68,14 @@ class AuthoritativeClient:
                             raise ProtocolError("missing baseline for repeated world revision")
                         body["world"] = self.latest["world"]
                     self.latest = body
+                    status = (body["status"], body.get("household"), body.get("speed"),
+                              (body.get("checkpoint") or {}).get("stage"), body.get("players", "?"))
+                    if status != self.display_status:
+                        self.display_status = status
+                        logging.getLogger("sims3coop").info(
+                            "Игроков %s/2 · семья %s · %s · скорость %s · сохранение %s", status[4], status[1],
+                            "готово" if status[0] == "ready" else "ожидание синхронизации",
+                            status[2], status[3] or "—")
                     for outcome in body["results"]:
                         future = self.requests.get(outcome["request"])
                         if future and not future.done() and outcome["status"] in ("completed", "failed", "uncertain"):

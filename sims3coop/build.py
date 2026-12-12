@@ -8,16 +8,12 @@ from third_party.sims3_mcp.dbpf import Package, PackageWriter, TYPE_S3SA, TYPE_X
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def build(game_bin):
+def extract_references(game_bin, refs):
     game_bin = Path(game_bin).resolve()
     version_path = game_bin / "skuversion.txt"
     version = version_path.read_text(encoding="utf-8-sig", errors="replace")
     if not any(line.strip().lower().startswith("gameversion") and "1.67." in line for line in version.splitlines()):
         raise ValueError("Expected Windows Sims 3 version 1.67 in Game/Bin/skuversion.txt")
-    compiler = Path(os.environ.get("WINDIR", "C:/Windows")) / "Microsoft.NET/Framework/v2.0.50727/csc.exe"
-    if not compiler.is_file():
-        raise ValueError("The legacy .NET 2.0 compiler is missing; enable Windows .NET Framework 3.5")
-    refs = ROOT / "refs"
     refs.mkdir(exist_ok=True)
     extracted = []
     # Local-only copyrighted references are never placed in dist/ or version control.
@@ -33,6 +29,14 @@ def build(game_bin):
             output = refs / f"{package_name}_{i:02}.dll"
             output.write_bytes(data)
             extracted.append(output)
+    return extracted
+
+
+def build(game_bin):
+    compiler = Path(os.environ.get("WINDIR", "C:/Windows")) / "Microsoft.NET/Framework/v2.0.50727/csc.exe"
+    if not compiler.is_file():
+        raise ValueError("The legacy .NET 2.0 compiler is missing; enable Windows .NET Framework 3.5")
+    extracted = extract_references(game_bin, ROOT / "refs")
     output_dir = ROOT / "build"
     output_dir.mkdir(exist_ok=True)
     output_dll = output_dir / "Sims3Coop.dll"
@@ -79,13 +83,17 @@ def build_engine_patch(game_bin):
     import uuid
     directory = ROOT / "build" / ("engine-patch-" + uuid.uuid4().hex)
     directory.mkdir()
+    return make_override(game_bin, patcher, ROOT / "refs", directory, ROOT / "dist")
+
+
+def make_override(game_bin, patcher, refs, directory, dist):
     package = Package(str(Path(game_bin) / "gameplay.package"))
     for i, entry in enumerate(package.find(TYPE_S3SA)):
-        original = ROOT / "refs" / f"gameplay_{i:02}.dll"
+        original = refs / f"gameplay_{i:02}.dll"
         output = directory / f"gameplay_{i:02}.patched.dll"
         if output.exists():
             raise FileExistsError("Previous engine patch exists; select a clean build directory")
-        result = subprocess.run(["dotnet", str(patcher), "patch", str(original), str(output)], capture_output=True, text=True)
+        result = subprocess.run(["dotnet", "--roll-forward", "Major", str(patcher), "patch", str(original), str(output)], capture_output=True, text=True)
         if result.returncode != 0:
             continue
         writer = PackageWriter()
@@ -98,7 +106,7 @@ def build_engine_patch(game_bin):
                 raise ValueError("Invalid original S3SA game version")
             wrapped = original_resource[:5 + count * 2] + wrapped[1:]
         writer.add(TYPE_S3SA, entry.group, entry.instance, wrapped)
-        target = ROOT / "dist/Sims3Coop.engine-gates.experimental.package"
+        target = dist / "Sims3Coop.engine-gates.experimental.package"
         writer.save(str(target))
         return target
     raise ValueError("Installed gameplay assemblies do not match mandatory queue/heartbeat/funds signatures")

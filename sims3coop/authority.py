@@ -192,7 +192,7 @@ class Authority:
 
     def view(self, player, after=0, *, include_world=True):
         peer = self.peers[player]
-        return {"type": "authority", "revision": self.revision,
+        return {"type": "authority", "revision": self.revision, "players": len(self.peers),
                 "status": "ready" if self.available() and self.mirrors_ready() else "waiting",
                 "world": copy.deepcopy(self.world) if include_world else None, "household": peer["household"],
                 "speed": self.effective_speed(), "capabilities": sorted(self.capabilities),

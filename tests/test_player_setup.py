@@ -1,0 +1,84 @@
+import asyncio
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from sims3coop.cli import controlled_connection, inventory, main, parser, verify_player
+from sims3coop.kit import ENGINE, PATCHER, SCRIPT, digest, install_kit
+from sims3coop.launcher import select_pid
+
+
+class PlayerSetupTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def test_preflight_separate_paths_wrong_role_changed_save_and_content(self):
+        for pc in ("host", "guest"):
+            directory = self.root / pc
+            save = directory / "Пример.sims3"
+            save.mkdir(parents=True)
+            (save / "Meta.data").write_bytes(b"fixture")
+            (save / "town.nhd").write_bytes(b"world")
+            (directory / "mod.package").write_bytes(b"version-one")
+            (directory / "inventory.json").write_text(json.dumps(inventory([directory])))
+        host, guest, room = (self.root / name for name in ("host", "guest", "room"))
+        def inputs(pc):
+            return ["--inventory", str(pc / "inventory.json"), "--save", str(pc / "Пример.sims3")]
+        self.assertEqual(main(["create-authority", *inputs(host), "--allow-shared", "--out", str(room)]), 0)
+        args = parser().parse_args(["check-room", *inputs(guest), "--player", "two", "--invite", str(room / "guest.json")])
+        self.assertEqual(verify_player(args)["player"], "two")
+        self.assertNotIn(str(host), json.loads((room / "guest.json").read_text()).values())
+        args.player = "one"
+        with self.assertRaisesRegex(ValueError, "guest.json"):
+            verify_player(args)
+        args.player = "two"
+        (guest / "mod.package").write_bytes(b"version-two")
+        (guest / "inventory.json").write_text(json.dumps(inventory([guest])))
+        with self.assertRaisesRegex(ValueError, "№1"):
+            verify_player(args)
+        (guest / "Пример.sims3/town.nhd").write_bytes(b"different-world")
+        with self.assertRaisesRegex(ValueError, "Сохранение"):
+            verify_player(args)
+
+    def test_kit_mismatch_never_reaches_mods(self):
+        kit = self.root / "kit"
+        kit.mkdir()
+        for name in (*PATCHER, SCRIPT):
+            (kit / name).write_bytes(b"fixture")
+        hashes = {name: digest(kit / name) for name in (*PATCHER, SCRIPT)}
+        hashes[ENGINE] = "0" * 64
+        (kit / "hashes.json").write_text(json.dumps(hashes))
+        mods = self.root / "Mods"
+        with patch("sims3coop.kit.shutil.which", return_value="dotnet"), patch(
+                "sims3coop.kit.extract_references"), patch("sims3coop.kit.make_override", return_value=kit / SCRIPT):
+            with self.assertRaisesRegex(ValueError, "библиотеки"):
+                install_kit(self.root, mods, kit)
+        self.assertFalse(mods.exists())
+
+    def test_select_process_only_when_unambiguous(self):
+        one = '"Ts3W.exe","123","Console"'
+        self.assertEqual(select_pid(one), 123)
+        for listing in ('"Other.exe","7"', one + '\n"TS3.exe","456"'):
+            with self.assertRaises(ValueError):
+                select_pid(listing)
+
+    def test_launcher_stop_runs_cleanup(self):
+        import threading
+        stop = threading.Event()
+        cleaned = []
+        class Pipe:
+            def read(self, size):
+                stop.wait(3)
+                return b""
+        async def connection():
+            try:
+                stop.set()
+                await asyncio.sleep(10)
+            finally:
+                cleaned.append(True)
+        asyncio.run(controlled_connection(connection, Pipe()))
+        self.assertEqual(cleaned, [True])

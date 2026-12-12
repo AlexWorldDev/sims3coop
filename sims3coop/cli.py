@@ -26,13 +26,55 @@ def content_hash(data):
     return hashlib.sha256(canonical([r["sha256"] for r in data["roots"]])).hexdigest()
 
 
-def check_inventory(path):
+def check_inventory(path, *, expected_roots=None):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    for item in data["roots"]:
+    if expected_roots is not None and len(expected_roots) != len(data["roots"]):
+        raise ValueError("Разное число папок в описи. Сверьте список и порядок папок с хостом.")
+    for index, item in enumerate(data["roots"]):
         logging.info("Checking content: %s", item["path"])
         if tree_hash(item["path"], CONTENT_SUFFIXES) != item["sha256"]:
             raise ValueError("Content changed; recreate inventory: " + item["path"])
+        if expected_roots is not None and item["sha256"] != expected_roots[index]:
+            raise ValueError(f"Отличается содержимое папки №{index + 1} или её порядок в описи. Проверьте {item['path']}")
     return content_hash(data)
+
+
+def verify_player(args):
+    invite = json.loads(Path(args.invite).read_text(encoding="utf-8"))
+    expected = args.player if args.command == "check-room" else ("one" if args.command == "authority-host" else "two")
+    if invite.get("player") != expected or invite.get("manifest", {}).get("protocol") != 2:
+        raise ValueError("Выберите host.json для хоста или guest.json для гостя")
+    if len(bytes.fromhex(invite["secret"])) != 32 or len(bytes.fromhex(invite["session"])) != 16:
+        raise ValueError("Повреждено приглашение")
+    save = Path(args.save)
+    if not (save / "Meta.data").is_file() or not (save / "Meta.data").stat().st_size or not any(
+            p.is_file() and p.stat().st_size for p in save.glob("*.nhd")):
+        raise ValueError("В выбранной папке сохранения нет полных Meta.data и .nhd")
+    if tree_hash(save) != invite["manifest"]["save_sha256"]:
+        raise ValueError("Сохранение отличается от исходной копии хоста")
+    if not args.game_version.startswith("1.67.") or args.game_version != invite["manifest"]["game_version"]:
+        raise ValueError("Разные версии игры в настройках комнаты")
+    if check_inventory(args.inventory, expected_roots=invite.get("root_hashes")) != invite["manifest"]["content_sha256"]:
+        raise ValueError("Опись контента не совпадает с описью хоста")
+    return invite
+
+
+async def controlled_connection(connect, reader):
+    """Run normal pause/role cleanup when the launcher closes its pipe."""
+    import threading
+    loop = asyncio.get_running_loop()
+    task = asyncio.create_task(connect())
+    def wait_for_stop():
+        try:
+            reader.read(1)
+        finally:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(task.cancel)
+    threading.Thread(target=wait_for_stop, daemon=True).start()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
 
 
 def manifest_args(parser):
@@ -69,6 +111,18 @@ def parser():
     engine_build.add_argument("--game-bin", required=True)
     installer = sub.add_parser("install", help="Install local experimental builds, checking script resource conflicts")
     installer.add_argument("--mods", required=True)
+    kit = sub.add_parser("install-kit", help="Build and install matching packages using the offline player kit")
+    kit.add_argument("--game-bin", required=True)
+    kit.add_argument("--mods", required=True)
+    check = sub.add_parser("check-room", help="Compare invitation, save and content without opening the game")
+    manifest_args(check)
+    check.add_argument("--player", required=True, choices=["one", "two"])
+    check.add_argument("--invite", required=True)
+    probe = sub.add_parser("probe-room", help="Check authenticated connection without reserving a household")
+    probe.add_argument("--invite", required=True)
+    probe.add_argument("--player", required=True, choices=["one", "two"])
+    probe.add_argument("--host", required=True)
+    probe.add_argument("--port", type=int, default=37464)
     demo = sub.add_parser("demo", help="Exercise two synthetic households over real TCP; no game")
     demo.add_argument("--seconds", type=float, default=3)
     sub.add_parser("authority-demo", help="Test interactions/objects/time/save over v2 using a synthetic engine")
@@ -97,6 +151,8 @@ def parser():
     guest2.add_argument("--invite", required=True)
     guest2.add_argument("--host", default="127.0.0.1")
     guest2.add_argument("--port", type=int, default=37464)
+    for player in (host2, guest2):
+        player.add_argument("--launcher-pipe", action="store_true", help=argparse.SUPPRESS)
     return p
 
 
@@ -152,10 +208,26 @@ def main(argv=None):
         elif args.command == "authority-demo":
             from .authority_demo import demo
             asyncio.run(demo())
+        elif args.command == "install-kit":
+            from .kit import install_kit
+            packages, backup = install_kit(args.game_bin, args.mods)
+            print("Пакеты установлены в", packages, "Резервная копия в", backup)
+        elif args.command == "probe-room":
+            from .client import connect
+            invite = json.loads(Path(args.invite).read_text(encoding="utf-8"))
+            if invite.get("player") != args.player or invite.get("manifest", {}).get("protocol") != 2:
+                raise ValueError("Выберите приглашение своего игрока")
+            result = asyncio.run(connect(args.host, args.port, invite, args.player, None, invite["manifest"],
+                                         protocol=2, probe=True))
+            print("Связь с сервером подтверждена. Общая семья", "разрешена." if result["allow_shared"] else "отключена.")
+        elif args.command == "check-room":
+            verify_player(args)
+            print("Роль, приглашение, сохранение и опись совпадают. Сетевое соединение не проверялось.")
         elif args.command == "create-authority":
             from .session_v2 import create_session
             manifest = make_manifest(args.save, args.game_version, check_inventory(args.inventory))
-            create_session(manifest, args.out, allow_shared=args.allow_shared)
+            roots = json.loads(Path(args.inventory).read_text(encoding="utf-8"))["roots"]
+            create_session(manifest, args.out, allow_shared=args.allow_shared, root_hashes=[r["sha256"] for r in roots])
             print("Created server.json and host.json for the host, guest.json for the other player.")
             print("Never share server.json or host.json with the guest.")
         elif args.command == "authority-server":
@@ -167,6 +239,8 @@ def main(argv=None):
         elif args.command in ("native-info", "authority-host", "authority-join"):
             from .native import NativeHost, NativeRPC
             from .windows import GameMemory
+            if args.command != "native-info":
+                invite = verify_player(args)
             memory = GameMemory(args.pid)
             try:
                 memory.locate()
@@ -174,11 +248,6 @@ def main(argv=None):
                     print(asyncio.run(NativeRPC(memory).call("info")))
                 else:
                     from .authoritative_client import AuthoritativeClient, run_host, run_native_guest
-                    invite = json.loads(Path(args.invite).read_text(encoding="utf-8"))
-                    manifest = make_manifest(args.save, args.game_version, check_inventory(args.inventory))
-                    expected_player = "one" if args.command == "authority-host" else "two"
-                    if {**manifest, "protocol": 2} != invite["manifest"] or invite.get("player") != expected_player:
-                        raise ValueError("Player invitation, baseline save and installed content must match")
                     async def host():
                         if args.command == "authority-join":
                             from .presentation import NativeGuest
@@ -202,14 +271,14 @@ def main(argv=None):
                                 await engine.rpc.call("role", ["off"], timeout=3)
                             except (OSError, ValueError, TimeoutError):
                                 logging.warning("Host bridge unavailable. Reload the save before playing offline.")
-                    asyncio.run(host())
+                    asyncio.run(controlled_connection(host, sys.stdin.buffer.raw) if args.launcher_pipe else host())
             finally:
                 memory.close()
         return 0
     except KeyboardInterrupt:
         print("Stopped.")
         return 0
-    except (OSError, ValueError, KeyError, TimeoutError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, KeyError, EOFError, TimeoutError, subprocess.CalledProcessError) as exc:
         print("ERROR:", exc, file=sys.stderr)
         return 1
 

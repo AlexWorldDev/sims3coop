@@ -50,6 +50,10 @@ class AuthoritativeServer:
             if hello.get("protocol") != 2 or hello.get("session") != self.config["session"] or hello.get("fingerprint") != fingerprint(self.config["manifest"]):
                 raise ProtocolError("session, save, content or protocol mismatch")
             channel = Channel(reader, writer, hmac.new(key, nonce.encode("ascii"), hashlib.sha256).digest())
+            if hello.get("probe") is True:
+                # No player lease, world, heartbeat, speed vote or disconnect pause.
+                await channel.send({"type": "probe", "allow_shared": self.authority.allow_shared})
+                return
             self.authority.attach(candidate, hello.get("household"))
             player = candidate
             self.players[player] = writer

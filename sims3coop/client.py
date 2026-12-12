@@ -12,7 +12,7 @@ from .session import fingerprint
 LOG = logging.getLogger("sims3coop")
 
 
-async def connect(host, port, invitation, player, household, manifest, *, protocol=1):
+async def connect(host, port, invitation, player, household, manifest, *, protocol=1, probe=False):
     reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port, limit=65536), 10)
     try:
         challenge = await read_json(reader)
@@ -26,6 +26,8 @@ async def connect(host, port, invitation, player, household, manifest, *, protoc
                  "household": household, "fingerprint": fingerprint(manifest), "protocol": protocol}
         if protocol == 2:
             hello["compact_world"] = 1
+            if probe:
+                hello["probe"] = True
         await write_json(writer, {**hello, "proof": mac(key, {"nonce": nonce, "hello": hello})})
         derived = hmac.new(key, nonce.encode("ascii"), hashlib.sha256).digest()
         channel = Channel(reader, writer, derived)
@@ -38,6 +40,12 @@ async def connect(host, port, invitation, player, household, manifest, *, protoc
             raise ProtocolError("server authentication failed")
         if first["body"].get("type") == "error":
             raise ProtocolError(first["body"]["message"])
+        if probe:
+            if first["body"].get("type") != "probe" or type(first["body"].get("allow_shared")) is not bool:
+                raise ProtocolError("server does not support a room check")
+            writer.close()
+            await writer.wait_closed()
+            return first["body"]
         if first["body"].get("type") != "welcome":
             raise ProtocolError("welcome expected")
         channel.received = 1

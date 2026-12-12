@@ -1,5 +1,6 @@
 """Small local Windows launcher; subprocesses never outlive this window."""
 import os
+import csv
 from pathlib import Path
 import queue
 import subprocess
@@ -9,6 +10,23 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def select_pid(text):
+    pids = [int(row[1]) for row in csv.reader(text.splitlines())
+            if len(row) >= 2 and row[0].lower() in ("ts3w.exe", "ts3.exe") and row[1].isdigit()]
+    if len(pids) != 1:
+        raise ValueError("Нужно запустить одну игру и загрузить семью или вручную указать PID.")
+    return pids[0]
+
+
+def documents():
+    if os.name == "nt":
+        import ctypes
+        path = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, path) == 0:
+            return Path(path.value)
+    return Path.home() / "Documents"
 
 
 class Launcher:
@@ -33,10 +51,10 @@ class Launcher:
             ("inventory", "Опись контента этого ПК", str(ROOT / "local/content.json"), "file"),
             ("invite", "Приглашение этого игрока", str(ROOT / "local/room-v3/host.json"), "file"),
             ("config", "Настройка сервера хоста", str(ROOT / "local/room-v3/server.json"), "file"),
-            ("saves", "Папка Saves у хоста", str(Path.home() / "Documents/Electronic Arts/The Sims 3/Saves"), "folder"),
+            ("saves", "Папка Saves на этом ПК", str(documents() / "Electronic Arts/The Sims 3/Saves"), "folder"),
             ("host", "IP сервера / VPN", "127.0.0.1", None),
             ("bind", "Адрес сервера для запуска", "127.0.0.1", None),
-            ("pid", "PID процесса TS3W.exe", "", None),
+            ("pid", "PID игры (пусто — авто)", "", None),
         ]
         for row, (key, label, initial, picker) in enumerate(rows):
             value = self.values[key] = tk.StringVar(value=initial)
@@ -48,21 +66,24 @@ class Launcher:
         ttk.Label(form, text="Игрок").grid(row=len(rows), column=0, sticky="w", pady=4)
         options = ttk.Frame(form)
         options.grid(row=len(rows), column=1, sticky="w")
-        ttk.Combobox(options, textvariable=self.player, values=("one", "two"), state="readonly", width=12).pack(side="left")
+        role = ttk.Combobox(options, textvariable=self.player, values=("one", "two"), state="readonly", width=12)
+        role.pack(side="left")
+        role.bind("<<ComboboxSelected>>", self.role_changed)
         self.allow_shared = tk.BooleanVar(value=True)
         ttk.Checkbutton(options, text="Разрешить общую семью при создании комнаты",
                         variable=self.allow_shared).pack(side="left", padx=12)
         actions = ttk.Frame(box)
         actions.pack(fill="x", pady=(14, 6))
-        for label, callback in (("Собрать мод", self.build), ("Собрать перехват", self.build_engine), ("Опись контента", self.make_inventory),
-                                ("Приглашения", self.create), ("Сетевая демонстрация", self.demo)):
+        setup = [("Установить комплект", self.install_kit)] if (ROOT / "kit/hashes.json").exists() else [("Собрать оба пакета", self.build_engine)]
+        for label, callback in setup + [("Опись контента", self.make_inventory), ("Приглашения", self.create),
+                                        ("Сверить комнату", self.verify), ("Демо без игры", self.demo)]:
             ttk.Button(actions, text=label, command=callback).pack(side="left", padx=(0, 8))
         controls = ttk.Frame(box)
         controls.pack(fill="x", pady=6)
-        for label, callback in (("Запустить сервер", self.server), ("Подключить игру", self.join),
+        for label, callback in (("Запустить сервер", self.server), ("Проверить связь", self.probe), ("Подключить игру", self.join),
                                 ("Остановить всё", self.stop), ("Инструкция", self.open_readme)):
             ttk.Button(controls, text=label, command=callback).pack(side="left", padx=(0, 8))
-        ttk.Label(box, text="one — хост с host.json; two — гость с guest.json. Для гостя нужен отдельный пакет перехвата. Порт: TCP 37464; интернет — через VPN.",
+        ttk.Label(box, text="one — хост с host.json, two — гость с guest.json. Оба пакета нужны на двух ПК. Для связи используйте TCP 37464 в локальной сети или VPN.",
                   wraplength=850).pack(anchor="w", pady=(8, 8))
         self.status = tk.StringVar(value="Игра ещё не проверена. Начните с инструкции или сетевой демонстрации.")
         ttk.Label(box, textvariable=self.status, wraplength=850).pack(anchor="w", pady=(0, 8))
@@ -81,12 +102,32 @@ class Launcher:
             raise ValueError("Заполните поле: " + key)
         return value
 
+    def role_changed(self, event=None):
+        invitation = Path(self.values["invite"].get())
+        if invitation.name in ("host.json", "guest.json"):
+            self.values["invite"].set(str(invitation.with_name("host.json" if self.player.get() == "one" else "guest.json")))
+
+    def install_kit(self):
+        def prepare():
+            saves = Path(self.value("saves"))
+            if saves.name.lower() != "saves" or not saves.parent.is_dir():
+                raise ValueError("Выберите папку Saves в пользовательской папке The Sims 3")
+            mods = saves.parent / "Mods"
+            if messagebox.askokcancel("Установка", f"Сначала закройте игру. Установить два пакета в {mods}? Предыдущие версии и кэш будут скопированы в local/install-backups."):
+                self.start("установка", ["install-kit", "--game-bin", self.value("game"), "--mods", str(mods)])
+        self.safely(prepare)
+
+    def verify(self):
+        self.safely(lambda: self.start("проверка", ["check-room", *self.manifest_args(),
+            "--player", self.player.get(), "--invite", self.value("invite")]))
+
     def start(self, name, args):
         if name in self.jobs and self.jobs[name].poll() is None:
             raise ValueError("Уже запущено: " + name)
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
         process = subprocess.Popen([sys.executable, "-m", "sims3coop", *args], cwd=ROOT, env=env,
+                                   stdin=subprocess.PIPE if "--launcher-pipe" in args else None,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                    encoding="utf-8", errors="replace", creationflags=flags)
         self.jobs[name] = process
@@ -95,6 +136,8 @@ class Launcher:
             for line in process.stdout:
                 self.messages.put("[" + name + "] " + line.rstrip())
             code = process.wait()
+            if process.stdin:
+                process.stdin.close()
             process.stdout.close()
             self.messages.put(f"[{name}] Завершено, код {code}")
         threading.Thread(target=watch, daemon=True).start()
@@ -129,16 +172,42 @@ class Launcher:
         return ["--save", self.value("save"), "--inventory", self.value("inventory")]
 
     def create(self):
-        flags = ["--allow-shared"] if self.allow_shared.get() else []
-        self.safely(lambda: self.start("приглашения", ["create-authority", *self.manifest_args(), *flags, "--out", str(Path(self.value("config")).parent)]))
+        def create_room():
+            if self.player.get() != "one":
+                raise ValueError("Приглашения создаёт хост")
+            flags = ["--allow-shared"] if self.allow_shared.get() else []
+            folder = Path(self.value("config")).parent
+            if folder.exists():
+                import uuid
+                folder = ROOT / "local" / ("room-" + uuid.uuid4().hex[:10])
+            self.start("приглашения", ["create-authority", *self.manifest_args(), *flags, "--out", str(folder)])
+            self.values["config"].set(str(folder / "server.json"))
+            self.values["invite"].set(str(folder / "host.json"))
+            self.messages.put("Для второго игрока — " + str(folder / "guest.json"))
+        self.safely(create_room)
 
     def server(self):
-        self.safely(lambda: self.start("сервер", ["authority-server", "--config", self.value("config"), "--bind", self.value("bind")]))
+        def listen():
+            if self.player.get() != "one":
+                raise ValueError("Сервер запускает хост")
+            config = Path(self.value("config"))
+            self.start("сервер", ["authority-server", "--config", str(config), "--bind", self.value("bind"),
+                                  "--data", str(config.parent / "authority")])
+        self.safely(listen)
+
+    def probe(self):
+        self.safely(lambda: self.start("связь", ["probe-room", "--invite", self.value("invite"),
+            "--player", self.player.get(), "--host", self.value("host")]))
 
     def join(self):
         def connect():
-            args = ["authority-host" if self.player.get() == "one" else "authority-join", *self.manifest_args(),
-                    "--invite", self.value("invite"), "--host", self.value("host"), "--pid", str(int(self.value("pid")))]
+            pid = self.values["pid"].get().strip()
+            if not pid:
+                listing = subprocess.check_output(["tasklist.exe", "/FO", "CSV", "/NH"],
+                                                  creationflags=subprocess.CREATE_NO_WINDOW)
+                pid = select_pid(listing.decode("ascii", errors="replace"))
+            args = ["authority-host" if self.player.get() == "one" else "authority-join", "--launcher-pipe", *self.manifest_args(),
+                    "--invite", self.value("invite"), "--host", self.value("host"), "--pid", str(int(pid))]
             if self.player.get() == "one":
                 args += ["--saves", self.value("saves")]
             self.start("подключение", args)
@@ -163,7 +232,10 @@ class Launcher:
     def stop(self):
         for process in self.jobs.values():
             if process.poll() is None:
-                process.terminate()
+                if process.stdin:
+                    process.stdin.close()
+                else:
+                    process.terminate()
         self.status.set("Подключение остановлено. Перед одиночной игрой заново загрузите сохранение.")
 
     def close(self):
@@ -171,7 +243,7 @@ class Launcher:
         self.root.destroy()
 
     def open_readme(self):
-        os.startfile(str(ROOT / "README.md"))
+        os.startfile(str(ROOT / "docs/first-session.md"))
 
 
 def launch():
