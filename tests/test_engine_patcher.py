@@ -37,6 +37,7 @@ class EnginePatcherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual(report["source_sha256"], before)
+        self.assertEqual(report["branches"], "expanded-verified")
         self.assertEqual(hashlib.sha256(self.original.read_bytes()).hexdigest(), before)
         execution = subprocess.run([str(target), "gate-selftest"], capture_output=True, text=True, timeout=10)
         self.assertEqual(execution.returncode, 0, execution.stdout + execution.stderr)

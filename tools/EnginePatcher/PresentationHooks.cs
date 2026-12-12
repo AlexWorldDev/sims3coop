@@ -3,6 +3,19 @@ using Mono.Cecil.Cil;
 
 internal static partial class Program
 {
+    private static void ExpandBranches(MethodDefinition method)
+    {
+        // Cecil does not widen short branches after insertion. A real method can
+        // cross the signed-byte jump limit even when the small fixture cannot.
+        var longBranches = new Dictionary<Code, OpCode> {
+            [Code.Br_S] = OpCodes.Br, [Code.Brfalse_S] = OpCodes.Brfalse, [Code.Brtrue_S] = OpCodes.Brtrue,
+            [Code.Beq_S] = OpCodes.Beq, [Code.Bge_S] = OpCodes.Bge, [Code.Bge_Un_S] = OpCodes.Bge_Un,
+            [Code.Bgt_S] = OpCodes.Bgt, [Code.Bgt_Un_S] = OpCodes.Bgt_Un, [Code.Ble_S] = OpCodes.Ble,
+            [Code.Ble_Un_S] = OpCodes.Ble_Un, [Code.Blt_S] = OpCodes.Blt, [Code.Blt_Un_S] = OpCodes.Blt_Un,
+            [Code.Bne_Un_S] = OpCodes.Bne_Un, [Code.Leave_S] = OpCodes.Leave };
+        foreach (var instruction in method.Body.Instructions)
+            if (longBranches.TryGetValue(instruction.OpCode.Code, out var opcode)) instruction.OpCode = opcode;
+    }
     private static IEnumerable<TypeDefinition> Types(IEnumerable<TypeDefinition> roots)
     {
         foreach (var type in roots)

@@ -61,6 +61,7 @@ internal static partial class Program
                 Inject(module, hook, method, "Inventory", null);
             var extended = PatchPresentationAndExecution(module, hook);
             var patched = new[] { queue, heartbeat, funds, speed, inventoryAdd, inventoryTemporary, inventoryRemove }.Concat(extended).Distinct().ToArray();
+            foreach (var method in patched) ExpandBranches(method);
             Directory.CreateDirectory(Path.GetDirectoryName(output)!);
             module.Write(output);
             // Re-read and verify that the persisted prefixes point at our local helper.
@@ -69,13 +70,21 @@ internal static partial class Program
                 foreach (var original in patched)
                 {
                     var method = verified.GetType(original.DeclaringType.FullName).Methods.Single(m => m.FullName == original.FullName);
+                    foreach (var instruction in method.Body.Instructions)
+                    {
+                        if (instruction.OpCode.OperandType == OperandType.ShortInlineBrTarget)
+                            throw new InvalidOperationException("Unexpanded short branch in written method");
+                        if (instruction.OpCode.OperandType == OperandType.InlineBrTarget &&
+                            (instruction.Operand is not Instruction destination || !method.Body.Instructions.Contains(destination)))
+                            throw new InvalidOperationException("Invalid written branch target");
+                    }
                     if (!method.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.DeclaringType.FullName == HookName))
                         throw new InvalidOperationException("Written hook verification failed");
                 }
             }
             if (Hash(input) != sourceHash) throw new InvalidOperationException("Original changed during patching");
             var report = new { format = 1, source_sha256 = sourceHash, output_sha256 = Hash(output),
-                assembly = module.Assembly.Name.Name, hooks = patched.Select(m => m.FullName).ToArray(),
+                assembly = module.Assembly.Name.Name, branches = "expanded-verified", hooks = patched.Select(m => m.FullName).ToArray(),
                 scope = "queue-heartbeat-funds-speed-inventory-hud-alarm-dispatch-execution; other direct native services require game validation" };
             File.WriteAllText(output + ".patch.json", JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
             Console.WriteLine(JsonSerializer.Serialize(report));
