@@ -38,13 +38,13 @@ class Journal:
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO metadata VALUES ('binding', ?)", (value,))
 
-    def reserve_household(self, player, household):
+    def reserve_household(self, player, household, *, allow_shared=False):
         key = "lease:" + player
         old = self.db.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()
         if old and old["value"] != household:
             raise ProtocolError("player has a different household reservation")
         duplicate = self.db.execute("SELECT key FROM metadata WHERE key LIKE 'lease:%' AND value=? AND key!=?", (household, key)).fetchone()
-        if duplicate:
+        if duplicate and not allow_shared:
             raise ProtocolError("household already reserved")
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO metadata VALUES (?, ?)", (key, household))

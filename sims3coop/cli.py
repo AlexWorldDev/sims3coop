@@ -74,6 +74,7 @@ def parser():
     sub.add_parser("authority-demo", help="Test interactions/objects/time/save over v2 using a synthetic engine")
     new2 = sub.add_parser("create-authority", help="Create v2 server config plus separate private host/guest invitations")
     manifest_args(new2)
+    new2.add_argument("--allow-shared", action="store_true", help="Allow both players to control members of the same household")
     new2.add_argument("--out", required=True, help="New directory for server.json, host.json and guest.json")
     server2 = sub.add_parser("authority-server", help="Start a durable host-authoritative protocol v2 server")
     server2.add_argument("--config", required=True)
@@ -154,7 +155,7 @@ def main(argv=None):
         elif args.command == "create-authority":
             from .session_v2 import create_session
             manifest = make_manifest(args.save, args.game_version, check_inventory(args.inventory))
-            create_session(manifest, args.out)
+            create_session(manifest, args.out, allow_shared=args.allow_shared)
             print("Created server.json and host.json for the host, guest.json for the other player.")
             print("Never share server.json or host.json with the guest.")
         elif args.command == "authority-server":
@@ -190,11 +191,17 @@ def main(argv=None):
                             return
                         engine = NativeHost(memory, args.saves)
                         print("Native backend:", await engine.initialize(), flush=True)
-                        client = await AuthoritativeClient.open(args.host, args.port, invite, engine.rpc.household)
                         try:
-                            await run_host(client, engine, args.archives)
+                            client = await AuthoritativeClient.open(args.host, args.port, invite, engine.rpc.household)
+                            try:
+                                await run_host(client, engine, args.archives)
+                            finally:
+                                await client.close()
                         finally:
-                            await client.close()
+                            try:
+                                await engine.rpc.call("role", ["off"], timeout=3)
+                            except (OSError, ValueError, TimeoutError):
+                                logging.warning("Host bridge unavailable. Reload the save before playing offline.")
                     asyncio.run(host())
             finally:
                 memory.close()

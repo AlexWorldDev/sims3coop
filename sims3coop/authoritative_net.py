@@ -23,7 +23,7 @@ class AuthoritativeServer:
         self.config, self.folder = config, Path(folder)
         self.journal = Journal(self.folder / "commands.sqlite3")
         self.journal.bind(config["session"], fingerprint(config["manifest"]))
-        self.authority = Authority(self.journal)
+        self.authority = Authority(self.journal, allow_shared=config.get("allow_shared", False))
         self.store = CheckpointStore(self.folder / "checkpoints", self.journal)
         self.tasks, self.players = set(), {}
 

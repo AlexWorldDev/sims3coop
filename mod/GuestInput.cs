@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
 using Sims3.Gameplay.Actors;
+using Sims3.Gameplay.Autonomy;
 using Sims3.Gameplay.CAS;
 using Sims3.Gameplay.Core;
 using Sims3.Gameplay.Interactions;
@@ -43,6 +44,8 @@ namespace Sims3Coop
                 if (sGateType != null)
                 {
                     sGateType.GetField("Queue").SetValue(null, null);
+                    FieldInfo route = sGateType.GetField("ReplaceRoute");
+                    if (route != null) route.SetValue(null, null);
                     sGateType.GetField("Heartbeat").SetValue(null, null);
                     sGateType.GetField("Funds").SetValue(null, null);
                     sGateType.GetField("Speed").SetValue(null, null);
@@ -88,6 +91,38 @@ namespace Sims3Coop
             if (!GateAvailable()) return;
             sGateType = typeof(InteractionInstance).Assembly.GetType("Sims3Coop.Injected.AuthorityGate");
             sGateType.GetField("Speed").SetValue(null, new Predicate<object>(CaptureSpeedVote));
+            FieldInfo replace = sGateType.GetField("ReplaceRoute");
+            if (sNativeRole == "host" && replace != null)
+            {
+                sGateType.GetField("Queue").SetValue(null, new Predicate<object>(HostQueueGate));
+                replace.SetValue(null, new Predicate<object>(AllowRouteReplacement));
+            }
+        }
+
+        private static bool DirectedRoute(object candidate)
+        {
+            Terrain.GoHere route = candidate as Terrain.GoHere;
+            if (route == null || route.GetPriority().Level != InteractionPriorityLevel.UserDirected) return false;
+            FieldInfo flags = typeof(InteractionInstance).GetField("mFlags", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            return flags != null && (Convert.ToInt32(flags.GetValue(route)) & 0x48) == 0x40;
+        }
+
+        // GoHere.Init lowers the priority by one and ShouldReplace coalesces
+        // consecutive routes. In a shared queue both players' clicks must survive.
+        private static bool HostQueueGate(object candidate)
+        {
+            if (sNativeRole == "host" && DirectedRoute(candidate))
+            {
+                Terrain.GoHere route = (Terrain.GoHere)candidate;
+                InteractionPriority normal = new InteractionPriority(InteractionPriorityLevel.UserDirected);
+                if (route.GetPriority().Value == normal.Value - 1f) route.SetPriority(normal);
+            }
+            return true;
+        }
+
+        private static bool AllowRouteReplacement(object candidate)
+        {
+            return sNativeRole != "host" || !DirectedRoute(candidate);
         }
 
         private static bool CaptureSpeedVote(object value)

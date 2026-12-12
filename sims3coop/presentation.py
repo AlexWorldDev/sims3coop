@@ -100,7 +100,7 @@ def baseline_world_bindings(host, local, tolerance=0.01):
     return {oid: mapping[oid] for oid in host_objects}
 
 
-def encode_frame(world):
+def encode_frame(world, *, changed_objects=None):
     rows = [["T", world["epoch"], world["tick"], world["clock"]["ticks"], world["clock"]["speed"]]]
     rows += [["H", h["id"], h["funds"], h.get("home_lot", "0")] for h in world["households"]]
     for sim in world["sims"]:
@@ -108,6 +108,8 @@ def encode_frame(world):
         for item in sim.get("queue", []):
             rows.append(["Q", sim["id"], item["id"], b64(item["definition"]), item["stage"], b64(item.get("caption", item["definition"])), item.get("target", "0"), item.get("group", item["id"]), int(item.get("hidden", False)), item.get("progress", -1), int(item.get("nested", False)), int(item.get("cancellable", True))])
     for obj in world["objects"]:
+        if changed_objects is not None and obj["id"] not in changed_objects:
+            continue
         state = obj.get("state", {})
         row = ["O", obj["id"], b64(obj["resource"]), obj["lot"], *obj["position"], int(state.get("charred", False)), int(state.get("inventory", False)), *obj.get("forward", [0, 0, 1])]
         if "identity" in obj:
@@ -146,11 +148,15 @@ class NativeGuest:
         self.epoch = None
         self.revision = 0
         self.native_revision = 0
+        self._object_delta = False
+        self._previous = None
+        self._delta_count = 0
 
     async def initialize(self, world):
         if "presentation" not in world:
             raise ProtocolError("server omitted the required presentation history")
         info = await self.rpc.call("info")
+        self._object_delta = "object_delta=v1" in info and getattr(self.rpc.memory, "supports_bulk", False)
         if "input_gate=installed" not in info or "animation_mirror=boundary-stream" not in info or "containers=inventory-slot" not in info:
             raise ProtocolError("guest requires the patched engine and generated presentation adapters")
         status = (await self.rpc.call("mirror_status")).split("\t")
@@ -183,13 +189,25 @@ class NativeGuest:
             await self.initialize(world)
         if world["epoch"] != self.epoch:
             raise ProtocolError("host world changed; reload its checkpoint before reconnecting")
-        frame = encode_frame(world)
+        # A delta never creates/deletes items. A different catalog, ownership
+        # change, reconnect or periodic refresh requires a complete frame.
+        changed = None
+        current = {o["id"]: o for o in world["objects"]}
+        if self._object_delta and self._previous is not None and self._delta_count < 30:
+            objects, containers, attachments = self._previous
+            if (current.keys() == objects.keys() and containers == world["containers"]
+                    and attachments == world["attachments"]):
+                changed = {oid for oid in current if current[oid] != objects[oid]}
+        frame = encode_frame(world, changed_objects=changed)
         # A restarted server may restart its network revision counter. Native
         # transaction IDs remain monotonic within the loaded guest world.
         transaction = max(revision, self.native_revision + 1)
         if getattr(self.rpc.memory, "supports_bulk", False):
             sequence = self.rpc.memory.write_bulk(self.rpc.epoch, frame)
-            applied = int(await self.rpc.call("mirror_bulk", [world["epoch"], transaction, sequence]))
+            parts = [world["epoch"], transaction, sequence]
+            if changed is not None:
+                parts.extend([self.native_revision, len(current)])
+            applied = int(await self.rpc.call("mirror_delta" if changed is not None else "mirror_bulk", parts))
         else:
             await self.rpc.call("mirror_begin", [world["epoch"], transaction])
             for offset in range(0, len(frame), 4000):
@@ -199,6 +217,8 @@ class NativeGuest:
             raise ProtocolError("native mirror did not commit requested revision")
         self.native_revision = transaction
         self.revision = revision
+        self._previous = current, world["containers"], world["attachments"]
+        self._delta_count = self._delta_count + 1 if changed is not None else 0
 
     async def inputs(self):
         lines = un64(await self.rpc.call("poll_input")).splitlines()

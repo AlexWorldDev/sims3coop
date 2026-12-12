@@ -13,19 +13,22 @@ from sims3coop.reference_engine import ReferenceEngine, ReferenceMirror
 from sims3coop.session_v2 import create_session
 
 
-class AuthoritativeNetworkTests(unittest.IsolatedAsyncioTestCase):
+class NetworkRoom(unittest.IsolatedAsyncioTestCase):
+    shared = False
+
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         manifest = {"protocol": 2, "game_version": "1.67.2.024037", "save_sha256": "0" * 64, "content_sha256": "1" * 64}
-        config, self.host_invite, self.guest_invite = create_session(manifest, self.root / "invites")
+        shared = self.shared
+        config, self.host_invite, self.guest_invite = create_session(manifest, self.root / "invites", allow_shared=shared)
         self.server = AuthoritativeServer(config, self.root / "server")
         self.listener = await asyncio.start_server(self.server.handle, "127.0.0.1", 0, limit=65536)
         self.port = self.listener.sockets[0].getsockname()[1]
         self.host = await AuthoritativeClient.open("127.0.0.1", self.port, self.host_invite, "101")
         self.engine = ReferenceEngine(save_root=self.root / "native-saves")
         self.host_task = asyncio.create_task(run_host(self.host, self.engine, self.root / "host-archives"))
-        self.guest = await AuthoritativeClient.open("127.0.0.1", self.port, self.guest_invite, "202")
+        self.guest = await AuthoritativeClient.open("127.0.0.1", self.port, self.guest_invite, "101" if shared else "202")
         self.mirror = ReferenceMirror()
         self.mirror_task = asyncio.create_task(run_mirror(self.guest, self.mirror))
         await self.guest.wait_world(lambda v: v["status"] == "ready", timeout=6)
@@ -41,6 +44,33 @@ class AuthoritativeNetworkTests(unittest.IsolatedAsyncioTestCase):
         await self.server.close()
         self.temp.cleanup()
 
+
+class SharedHouseholdTests(NetworkRoom):
+    shared = True
+
+    async def test_same_sim_concurrent_routes_switching_retries_and_cancellation(self):
+        sims = self.engine.world["sims"]
+        sims.append({**sims[0], "id": "1002", "queue": []})
+        await self.guest.wait_world(lambda v: len(v["world"]["sims"]) == 3)
+        def route(actor, x):
+            return {"kind": "go_here", "actor": actor, "position": [x, 0, 3]}
+        results = await asyncio.gather(self.host.intent(route("1001", 1), request="click"),
+                                       self.guest.intent(route("1001", 2), request="click"))
+        ordered = [c["result"]["interaction"] for c in sorted(results, key=lambda c: c["serial"])]
+        self.assertEqual([q["id"] for q in sims[0]["queue"]], ordered)
+        retry = await self.guest.intent(route("1001", 2), request="click")
+        self.assertEqual(retry["serial"], results[1]["serial"])
+        self.assertEqual(self.engine.executions, 2)
+        await self.guest.intent({"kind": "cancel", "actor": "1001", "interaction": ordered[0]})
+        self.assertEqual([q["id"] for q in sims[0]["queue"]], ordered[1:])
+        for player in (self.guest, self.host):
+            await player.intent(route("1002", 4))
+        self.assertEqual(len(sims[2]["queue"]), 2)
+        with self.assertRaisesRegex(ProtocolError, "not owned"):
+            await self.guest.intent(route("2001", 5))
+
+
+class AuthoritativeNetworkTests(NetworkRoom):
     async def test_complete_interaction_object_clock_checkpoint_roundtrip(self):
         await self.host.vote_speed(1)
         await self.guest.vote_speed(1)

@@ -7,8 +7,9 @@ from .world import REQUEST, integer, text, validate_intent, validate_world
 
 
 class Authority:
-    def __init__(self, journal, *, now=time.monotonic):
+    def __init__(self, journal, *, now=time.monotonic, allow_shared=False):
         self.journal, self.now = journal, now
+        self.allow_shared = allow_shared is True
         self.world = None
         self.revision = 0
         self.host_online = False
@@ -23,7 +24,9 @@ class Authority:
             raise ProtocolError("invalid or already connected player")
         from .server import identifier
         identifier(household)
-        self.journal.reserve_household(player, household)
+        if self.world and not any(h["id"] == household for h in self.world["households"]):
+            raise ProtocolError("selected household absent from host world")
+        self.journal.reserve_household(player, household, allow_shared=self.allow_shared)
         self.peers[player] = {"household": household, "ready": False, "revision": 0, "last_ack": 0}
         # Reconnection always starts paused until its fresh world is acknowledged.
         self.speed_votes[player] = 0

@@ -46,6 +46,7 @@ namespace Sims3Coop
             sNativeReply = sNativeCapture = null;
             sNativeRole = "off";
             NativeResults.Clear(); NativeRequests.Clear(); NativeObjects.Clear(); NativeIds.Clear();
+            ObjectRows.Clear();
             sNativeLast = DateTime.MinValue;
         }
 
@@ -71,6 +72,9 @@ namespace Sims3Coop
             string result;
             try { result = request + "\tok\t" + NativeOperation(fields[3], payload.Split('\t')); }
             catch (Exception ex) { result = request + "\terror\t" + B64(ex.GetType().Name + ": " + ex.Message); }
+            // A full catalog can take longer than the watchdog interval on
+            // older machines. The companion was waiting for us during the RPC.
+            sNativeLast = DateTime.UtcNow;
             // Cache side effects for the entire world lifetime. Read operations use unique
             // IDs but do not fill the command cache. Mutations never silently evict outcomes.
             if (mutation)
@@ -134,7 +138,7 @@ namespace Sims3Coop
 
         private static string NativeOperation(string op, string[] p)
         {
-            if (op == "info") return "backend-v5\tgo_here,interact,cancel,menu,move_object,save\tinput_gate=" + (GateAvailable() ? "installed" : "missing") + "\tbinding=bulk-v1\tobject_mirror=transforms-scalars-lifecycle\tcontainers=inventory-slot\tanimation_mirror=" + (Household.ActiveHousehold == null ? "deferred" : InstallBoundaries() ? "boundary-stream" : "missing") + "\thud_queue=display-cancel\tmenus=variants-picker-objects\tworld_gate=alarm-dispatch-execution-motive-partial\tnative_role=" + sNativeRole + "\tphase=" + (Household.ActiveHousehold == null ? "select-household" : "household") + "\tpresentation_fault=" + B64(sVisualFault ?? "");
+            if (op == "info") return "backend-v5\tgo_here,interact,cancel,menu,move_object,save\tinput_gate=" + (GateAvailable() ? "installed" : "missing") + "\tbinding=bulk-v1\tobject_delta=v1\tobject_mirror=transforms-scalars-lifecycle\tcontainers=inventory-slot\tanimation_mirror=" + (Household.ActiveHousehold == null ? "deferred" : InstallBoundaries() ? "boundary-stream" : "missing") + "\thud_queue=display-cancel\tmenus=variants-picker-objects\tworld_gate=alarm-dispatch-execution-motive-partial\tnative_role=" + sNativeRole + "\tphase=" + (Household.ActiveHousehold == null ? "select-household" : "household") + "\tpresentation_fault=" + B64(sVisualFault ?? "");
             if (op == "role")
             {
                 if (p.Length != 1 || (p[0] != "host" && p[0] != "off" && p[0] != "guest")) throw new InvalidOperationException("Unsupported native role");
@@ -247,12 +251,48 @@ namespace Sims3Coop
             throw new InvalidOperationException("Unsupported native operation");
         }
 
+        // Reuse formatting for stationary objects. Sample all fields every
+        // capture, including mutable properties emitted separately as P rows.
+        private sealed class ObjectRow
+        {
+            public string Alias, Identity, Wire;
+            public ResourceKey Resource;
+            public ulong Lot;
+            public Vector3 Position, Forward;
+            public bool Charred, Inventory;
+        }
+        private static readonly Dictionary<GameObject, ObjectRow> ObjectRows = new Dictionary<GameObject, ObjectRow>();
+        private static bool EqualPose(Vector3 a, Vector3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+        private static string CaptureObjectRow(GameObject obj)
+        {
+            ResourceKey key = obj.GetResourceKey();
+            Vector3 pos = obj.Position, forward = obj.ForwardVector;
+            string alias = NativeObjectId(obj), token = ObjectIdentity(obj);
+            Lot lot = obj.LotCurrent;
+            ulong lotId = lot == null ? 0UL : lot.LotId;
+            bool charred = obj.Charred, inventory = obj.InInventory;
+            ObjectRow row;
+            if (ObjectRows.TryGetValue(obj, out row) && row.Alias == alias && row.Identity == token &&
+                row.Lot == lotId && row.Charred == charred && row.Inventory == inventory &&
+                EqualPose(row.Position, pos) && EqualPose(row.Forward, forward) &&
+                row.Resource.InstanceId == key.InstanceId && row.Resource.TypeId == key.TypeId &&
+                row.Resource.GroupId == key.GroupId) return row.Wire;
+            if (row == null) { row = new ObjectRow(); ObjectRows.Add(obj, row); }
+            row.Wire = new StringBuilder(300).Append("O\t").Append(alias).Append('\t').Append(B64(key.InstanceId.ToString(Inv) + "," + key.TypeId.ToString(Inv) + "," + key.GroupId.ToString(Inv))).Append('\t').Append(lotId.ToString(Inv)).Append('\t')
+                .Append(F(pos.x)).Append('\t').Append(F(pos.y)).Append('\t').Append(F(pos.z)).Append('\t').Append(charred ? "1" : "0").Append('\t').Append(inventory ? "1" : "0")
+                .Append('\t').Append(F(forward.x)).Append('\t').Append(F(forward.y)).Append('\t').Append(F(forward.z))
+                .Append('\t').Append(token).Append('\t').Append(B64(obj.GetType().FullName)).Append('\n').ToString();
+            row.Position = pos; row.Forward = forward; row.Alias = alias; row.Identity = token;
+            row.Lot = lotId; row.Resource = key; row.Charred = charred; row.Inventory = inventory;
+            return row.Wire;
+        }
+
         private static string NativeCapture()
         {
             if (sVisualFault != null) throw new InvalidOperationException(sVisualFault);
             List<GameObject> destroyed = new List<GameObject>();
             foreach (GameObject obj in NativeIds.Keys) if (obj.HasBeenDestroyed) destroyed.Add(obj);
-            foreach (GameObject obj in destroyed) { NativeObjects.Remove(NativeIds[obj]); NativeIds.Remove(obj); }
+            foreach (GameObject obj in destroyed) { NativeObjects.Remove(NativeIds[obj]); NativeIds.Remove(obj); ObjectRows.Remove(obj); }
             StringBuilder output = new StringBuilder();
             int speed = (int)Sims3.Gameplay.Gameflow.CurrentGameSpeed;
             if (Sims3.Gameplay.Gameflow.CurrentGameSpeed == Sims3.SimIFace.Gameflow.GameSpeed.Pause) speed = 0;
@@ -283,12 +323,7 @@ namespace Sims3Coop
             foreach (GameObject obj in containment.Entities)
             {
                 if (obj == null || obj is Sim || obj is Terrain || obj is Lot || obj.HasBeenDestroyed) continue;
-                Vector3 pos = obj.Position;
-                ResourceKey key = obj.GetResourceKey();
-                output.Append("O\t").Append(NativeObjectId(obj)).Append('\t').Append(B64(key.InstanceId.ToString(Inv) + "," + key.TypeId.ToString(Inv) + "," + key.GroupId.ToString(Inv))).Append('\t').Append(obj.LotCurrent == null ? "0" : obj.LotCurrent.LotId.ToString(Inv)).Append('\t')
-                    .Append(F(pos.x)).Append('\t').Append(F(pos.y)).Append('\t').Append(F(pos.z)).Append('\t').Append(obj.Charred ? "1" : "0").Append('\t').Append(obj.InInventory ? "1" : "0")
-                    .Append('\t').Append(F(obj.ForwardVector.x)).Append('\t').Append(F(obj.ForwardVector.y)).Append('\t').Append(F(obj.ForwardVector.z))
-                    .Append('\t').Append(ObjectIdentity(obj)).Append('\t').Append(B64(obj.GetType().FullName)).Append('\n');
+                output.Append(CaptureObjectRow(obj));
                 CaptureObjectScalars(output, obj);
                 if (output.Length > 8 * 1024 * 1024) throw new InvalidOperationException("Native world snapshot too large");
             }

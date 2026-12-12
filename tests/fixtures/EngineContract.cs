@@ -209,6 +209,10 @@ namespace Sims3.Gameplay.Core
         public static Terrain Singleton = new Terrain();
         public class GoHere : Sims3.Gameplay.Interactions.InteractionInstance
         {
+            private Sims3.Gameplay.Autonomy.InteractionPriority priority = new Sims3.Gameplay.Autonomy.InteractionPriority(Sims3.Gameplay.Autonomy.InteractionPriorityLevel.UserDirected) { Value=-1 };
+            public Sims3.Gameplay.Autonomy.InteractionPriority GetPriority() { return priority; }
+            public void SetPriority(Sims3.Gameplay.Autonomy.InteractionPriority value) { priority=value; }
+            public bool ShouldReplace(Sims3.Gameplay.Interactions.InteractionInstance old) { return old is GoHere; }
             private Sims3.SimIFace.Vector3 mDestination;
             public static Sims3.Gameplay.Interactions.InteractionDefinition GetSingleton(Sims3.Gameplay.Actors.Sim sim, Sims3.SimIFace.Vector3 pos)
             { return new RouteDefinition(); }
@@ -278,7 +282,7 @@ namespace Sims3.Gameplay.Autonomy
     public class InteractionObjectPair { public Sims3.Gameplay.Interactions.InteractionDefinition InteractionDefinition; public Sims3.Gameplay.Interfaces.IGameObject Target; }
     public class Autonomy { public int Updates; public void Update() { Updates++; } }
     public enum InteractionPriorityLevel { UserDirected }
-    public class InteractionPriority { public InteractionPriority(InteractionPriorityLevel level) { } }
+    public class InteractionPriority { public InteractionPriorityLevel Level; public float Value; public InteractionPriority(InteractionPriorityLevel level) { Level=level; } }
 }
 namespace Sims3.Gameplay.ActorSystems
 {
@@ -289,7 +293,18 @@ namespace Sims3.Gameplay.ActorSystems
         public bool ProcessOne() { return InteractionList.Count > 0 && InteractionList[0].Run(); }
         public void CancelAllInteractions() { InteractionList.Clear(); }
         public bool Add(Sims3.Gameplay.Interactions.InteractionInstance interaction) { return InsertInteraction(interaction, InteractionList.Count); }
-        private bool InsertInteraction(Sims3.Gameplay.Interactions.InteractionInstance interaction, int index) { InteractionList.Insert(index, interaction); return true; }
+        private bool InsertInteraction(Sims3.Gameplay.Interactions.InteractionInstance interaction, int index)
+        {
+            var next=interaction as Sims3.Gameplay.Core.Terrain.GoHere;
+            InteractionList.Insert(index, interaction);
+            if(index>0)
+            {
+                var previous=InteractionList[index-1] as Sims3.Gameplay.Core.Terrain.GoHere;
+                if(previous!=null && (next!=null ? next.ShouldReplace(previous) : previous.GetPriority().Value < 0))
+                    InteractionList.RemoveAt(index-1);
+            }
+            return true;
+        }
         public void CancelInteraction(Sims3.Gameplay.Interactions.InteractionInstance interaction, bool flag) { InteractionList.Remove(interaction); }
     }
 }
@@ -476,6 +491,19 @@ internal static class SyntheticGame
                     Console.WriteLine("PROBE|"+Sims3.Gameplay.Interactions.InteractionInstance.Runs+"|"+FixtureWorld.Ticks+"|"+Sims3.UI.Responder.UiTicks+"|"+one.Motives.Frozen+"|"+queue.Count+"|"+(hud.GetCurrentInteraction()==null ? "none" : hud.GetCurrentInteraction().Id.ToString()));
                     foreach(var entry in two.InteractionQueue.InteractionList)
                         if(entry.InteractionDefinition is FixtureChoice) Console.WriteLine("CHOICE|"+((FixtureChoice)entry.InteractionDefinition).Variant+"|"+((Sims3.Gameplay.Actors.Sim)entry.SelectedObjects[0]).SimDescription.SimDescriptionId);
+                }
+                if(command=="select-remote")
+                {
+                    Sims3.Gameplay.CAS.Household.ActiveHousehold=remote;
+                    Sims3.Gameplay.Actors.Sim.ActiveActor=two;
+                }
+                if(command=="click-active")
+                {
+                    var actor=Sims3.Gameplay.Actors.Sim.ActiveActor;
+                    var point=new Sims3.SimIFace.Vector3(111,0,222);
+                    var definition=Sims3.Gameplay.Core.Terrain.GoHere.GetSingleton(actor,point);
+                    var entry=(Sims3.Gameplay.Core.Terrain.GoHere)definition.CreateInstance(Sims3.Gameplay.Core.Terrain.Singleton,actor,new Sims3.Gameplay.Autonomy.InteractionPriority(Sims3.Gameplay.Autonomy.InteractionPriorityLevel.UserDirected),false,true);
+                    entry.SetDestination(point,false); actor.InteractionQueue.Add(entry);
                 }
                 if(command=="click-route")
                 {

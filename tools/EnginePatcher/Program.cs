@@ -55,6 +55,8 @@ internal static partial class Program
             if (module.Types.Any(t => t.FullName == HookName)) throw new InvalidOperationException("Assembly already contains this hook");
             var queue = Find(module, "Sims3.Gameplay.ActorSystems.InteractionQueue", "InsertInteraction",
                 "System.Boolean", "Sims3.Gameplay.Interactions.InteractionInstance", "System.Int32");
+            var replaceRoute = Find(module, "Sims3.Gameplay.Core.Terrain/GoHere", "ShouldReplace",
+                "System.Boolean", "Sims3.Gameplay.Interactions.InteractionInstance");
             // Every mandatory signature must match before any output is written.
             var heartbeat = Find(module, "Sims3.Gameplay.Autonomy.Autonomy", "Update", "System.Void");
             var funds = Find(module, "Sims3.Gameplay.CAS.Household", "ModifyFamilyFunds", "System.Void", "System.Int32");
@@ -72,13 +74,14 @@ internal static partial class Program
             var version = new FieldDefinition("Version", FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault, module.TypeSystem.Int32) { Constant = 4 };
             hook.Fields.Add(version);
             Inject(module, hook, queue, "Queue", queue.Parameters[0]);
+            Inject(module, hook, replaceRoute, "ReplaceRoute", null);
             Inject(module, hook, heartbeat, "Heartbeat", null);
             Inject(module, hook, funds, "Funds", null);
             Inject(module, hook, speed, "Speed", speed.Parameters[0]);
             foreach (var method in new[] { inventoryAdd, inventoryTemporary, inventoryRemove })
                 Inject(module, hook, method, "Inventory", null);
             var extended = PatchPresentationAndExecution(module, hook);
-            var patched = new[] { queue, heartbeat, funds, speed, inventoryAdd, inventoryTemporary, inventoryRemove }.Concat(extended).Distinct().ToArray();
+            var patched = new[] { queue, replaceRoute, heartbeat, funds, speed, inventoryAdd, inventoryTemporary, inventoryRemove }.Concat(extended).Distinct().ToArray();
             foreach (var method in patched) ExpandBranches(method);
             Directory.CreateDirectory(Path.GetDirectoryName(output)!);
             module.Write(output);

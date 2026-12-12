@@ -19,13 +19,26 @@ namespace Sims3Coop
         private static string sMirrorEpoch;
         private static long sMirrorRevision, sPendingRevision;
         private static bool sPresentationReady;
+        private static bool sObjectDelta;
+        private static readonly Dictionary<Type, Dictionary<string, PropertyInfo>> ScalarCache =
+            new Dictionary<Type, Dictionary<string, PropertyInfo>>();
 
         private static PropertyInfo ScalarProperty(GameObject obj, string name)
         {
             if (!Contains(ScalarProperties, name)) return null;
-            PropertyInfo property = obj.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
-            return property != null && property.GetIndexParameters().Length == 0 && property.CanRead && property.CanWrite &&
+            Type type = obj.GetType();
+            Dictionary<string, PropertyInfo> properties;
+            if (!ScalarCache.TryGetValue(type, out properties))
+            {
+                properties = new Dictionary<string, PropertyInfo>();
+                ScalarCache.Add(type, properties);
+            }
+            PropertyInfo property;
+            if (properties.TryGetValue(name, out property)) return property;
+            property = type.GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
+            properties[name] = property != null && property.GetIndexParameters().Length == 0 && property.CanRead && property.CanWrite &&
                 (property.PropertyType == typeof(bool) || property.PropertyType == typeof(int) || property.PropertyType == typeof(float)) ? property : null;
+            return properties[name];
         }
 
         private static void CaptureObjectScalars(StringBuilder output, GameObject obj)
@@ -106,10 +119,14 @@ namespace Sims3Coop
                 return "bound";
             }
             if (sNativeRole != "guest") throw new InvalidOperationException("Guest role required for world application");
-            if (op == "mirror_bulk")
+            if (op == "mirror_bulk" || op == "mirror_delta")
             {
+                if (op == "mirror_delta" && (p.Length != 5 || sMirrorRevision == 0 ||
+                    long.Parse(p[3], Inv) != sMirrorRevision || int.Parse(p[4], Inv) != MirrorManaged.Count))
+                    throw new InvalidOperationException("Stale object delta baseline");
                 string text = ReadBulk(uint.Parse(p[2], Inv));
                 MirrorOperation("mirror_begin", new string[] { p[0], p[1] });
+                sObjectDelta = op == "mirror_delta";
                 sMirrorBuffer = new StringBuilder(text);
                 return MirrorOperation("mirror_commit", new string[0]);
             }
@@ -118,7 +135,7 @@ namespace Sims3Coop
                 if (sMirrorEpoch != null && sMirrorEpoch != p[0]) throw new InvalidOperationException("Host world changed; reload common checkpoint");
                 sMirrorEpoch = p[0]; sPendingRevision = long.Parse(p[1], Inv);
                 if (sPendingRevision < sMirrorRevision) throw new InvalidOperationException("Mirror revision moved backwards");
-                sMirrorBuffer = new StringBuilder(); return "begun";
+                sObjectDelta = false; sMirrorBuffer = new StringBuilder(); return "begun";
             }
             if (op == "mirror_part")
             {
@@ -160,6 +177,7 @@ namespace Sims3Coop
                         identities.Add(f[12], true);
                     }
                     if (objects.ContainsKey(f[1])) throw new InvalidOperationException("Duplicate mirror object");
+                    if (sObjectDelta && !MirrorManaged.ContainsKey(f[1])) throw new InvalidOperationException("Unknown delta object");
                     objects.Add(f[1], true); NativeVector(f, 4);
                     string[] key = Encoding.UTF8.GetString(Convert.FromBase64String(f[2])).Split(',');
                     ulong.Parse(key[0], Inv); uint.Parse(key[1], Inv); uint.Parse(key[2], Inv);
@@ -229,7 +247,8 @@ namespace Sims3Coop
                 else foreach (string line in lines) if (line.StartsWith("V\t")) ApplyVisual(line.Split('\t'));
                 if (sVisualApplied != visualHead) throw new InvalidOperationException("Incomplete presentation window");
                 List<string> removed = new List<string>();
-                foreach (string id in MirrorManaged.Keys) if (!objects.ContainsKey(id)) removed.Add(id);
+                if (!sObjectDelta)
+                    foreach (string id in MirrorManaged.Keys) if (!objects.ContainsKey(id)) removed.Add(id);
                 foreach (string id in removed) { GameObject obj = NativeTarget(id); obj.Destroy(); NativeObjects.Remove(id); NativeIds.Remove(obj); MirrorManaged.Remove(id); }
                 foreach (string line in lines)
                 {

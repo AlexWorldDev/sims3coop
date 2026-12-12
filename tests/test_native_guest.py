@@ -417,6 +417,17 @@ class NativeGuestTests(unittest.TestCase):
             local = await guest.backend.capture()
             self.assertEqual(len(local["objects"]), 2001)
             self.assertEqual({o["id"] for o in local["objects"]}, {o["id"] for o in world["objects"]})
+            operations.clear()
+            world["objects"][4]["position"] = [900, 0, 100]
+            await guest.apply(world, 3)
+            self.assertEqual(operations, [("guest", "mirror_delta")])
+            local = await guest.backend.capture()
+            self.assertEqual(len(local["objects"]), 2001)
+            self.assertEqual({o["id"]: o["position"] for o in local["objects"]},
+                             {o["id"]: o["position"] for o in world["objects"]})
+            with self.assertRaisesRegex(ProtocolError, "Stale object delta"):
+                await guest.rpc.call("mirror_delta", [world["epoch"], 4, 0, 1, 2001])
+            self.assertEqual((await guest.rpc.call("mirror_status")).split("\t")[1], "3")
         asyncio.run(scenario())
 
     def test_paged_ipc_remains_compatible_when_bulk_arrays_are_unavailable(self):
@@ -478,6 +489,39 @@ class NativeGuestTests(unittest.TestCase):
             await guest.apply(world, 3)
             await asyncio.sleep(0.35)
             self.assertEqual(self.details(1)[4], "3")
+        asyncio.run(scenario())
+
+    def test_shared_sim_host_and_guest_clicks_enter_one_native_queue(self):
+        async def scenario():
+            host = NativeHost(self.memories[0], self.root / "saves")
+            await host.initialize()
+            self.command(1, "select-remote")
+            await asyncio.sleep(0.55)
+            guest = NativeGuest(self.memories[1])
+            self.assertEqual(guest.rpc.household, host.rpc.household)
+            await guest.apply(await host.capture(), 1)
+            self.command(0, "click-route")
+            self.command(1, "click-active")
+            await asyncio.sleep(0.55)
+            (seq, action), = await guest.inputs()
+            self.assertEqual(action["actor"], "1001")
+            def ids(world):
+                return [q["id"] for q in next(s["queue"] for s in world["sims"] if s["id"] == "1001")]
+            first = ids(await host.capture())
+            self.assertEqual(len(first), 1)
+            command = {"epoch": host.world["epoch"], "serial": 12, "household": "101", "action": action}
+            result = await host.execute(command)
+            self.assertEqual(await host.execute(command), result)
+            await guest.ack_input(seq)
+            world = await host.capture()
+            self.assertEqual(ids(world), first + [result["result"]["interaction"]])
+            await guest.apply(world, 2)
+            self.command(1, "hud-cancel")
+            await asyncio.sleep(0.5)
+            (_, cancel), = await guest.inputs()
+            self.assertEqual(cancel["interaction"], first[0])
+            await host.execute({**command, "serial": 13, "action": cancel})
+            self.assertEqual(ids(await host.capture()), [result["result"]["interaction"]])
         asyncio.run(scenario())
 
     def test_intercepted_click_traverses_tcp_and_native_presentation_returns_to_guest(self):

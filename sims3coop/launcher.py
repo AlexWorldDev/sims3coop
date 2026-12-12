@@ -21,7 +21,7 @@ class Launcher:
         box = ttk.Frame(root, padding=18)
         box.pack(fill="both", expand=True)
         ttk.Label(box, text="The Sims 3 · Вместе в одном городе", font=("Segoe UI", 18, "bold")).pack(anchor="w")
-        ttk.Label(box, text="Экспериментальная 0.5: ввод гостя, предметы, инвентари, слоты и восстановление анимаций. В настоящей Sims 3 пока не испытано; есть ограничения.",
+        ttk.Label(box, text="Экспериментальная версия. Используйте копию сохранения. Совместное прохождение на двух ПК ещё не проверено.",
                   wraplength=850).pack(anchor="w", pady=(6, 14))
         form = ttk.Frame(box)
         form.pack(fill="x")
@@ -46,7 +46,12 @@ class Launcher:
                 ttk.Button(form, text="Обзор", command=lambda k=key, p=picker: self.pick(k, p)).grid(row=row, column=2, padx=(8, 0))
         self.player = tk.StringVar(value="one")
         ttk.Label(form, text="Игрок").grid(row=len(rows), column=0, sticky="w", pady=4)
-        ttk.Combobox(form, textvariable=self.player, values=("one", "two"), state="readonly", width=12).grid(row=len(rows), column=1, sticky="w")
+        options = ttk.Frame(form)
+        options.grid(row=len(rows), column=1, sticky="w")
+        ttk.Combobox(options, textvariable=self.player, values=("one", "two"), state="readonly", width=12).pack(side="left")
+        self.allow_shared = tk.BooleanVar(value=True)
+        ttk.Checkbutton(options, text="Разрешить общую семью при создании комнаты",
+                        variable=self.allow_shared).pack(side="left", padx=12)
         actions = ttk.Frame(box)
         actions.pack(fill="x", pady=(14, 6))
         for label, callback in (("Собрать мод", self.build), ("Собрать перехват", self.build_engine), ("Опись контента", self.make_inventory),
@@ -124,7 +129,8 @@ class Launcher:
         return ["--save", self.value("save"), "--inventory", self.value("inventory")]
 
     def create(self):
-        self.safely(lambda: self.start("приглашения", ["create-authority", *self.manifest_args(), "--out", str(Path(self.value("config")).parent)]))
+        flags = ["--allow-shared"] if self.allow_shared.get() else []
+        self.safely(lambda: self.start("приглашения", ["create-authority", *self.manifest_args(), *flags, "--out", str(Path(self.value("config")).parent)]))
 
     def server(self):
         self.safely(lambda: self.start("сервер", ["authority-server", "--config", self.value("config"), "--bind", self.value("bind")]))
@@ -158,7 +164,7 @@ class Launcher:
         for process in self.jobs.values():
             if process.poll() is None:
                 process.terminate()
-        self.status.set("Остановлено. Мод отпустит удалённых симов в течение 3 секунд работы симулятора.")
+        self.status.set("Подключение остановлено. Перед одиночной игрой заново загрузите сохранение.")
 
     def close(self):
         self.stop()
