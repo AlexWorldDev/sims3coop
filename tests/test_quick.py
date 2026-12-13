@@ -6,13 +6,21 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from third_party.sims3_mcp.dbpf import PackageWriter
 from sims3coop.checkpoints import make_archive
 from sims3coop.kit import SCRIPT, ENGINE, digest
 from sims3coop.pairing import address, discover, pin
 from sims3coop.quick_setup import prepare, publish, find_game, cities, VERSION
 from sims3coop.quick_room import Room, join, follow
 from sims3coop.quick_ui import session
+from sims3coop.save_check import set_blocked
 from sims3coop.session import tree_hash
+
+
+def native_file(payload):
+    writer = PackageWriter()
+    writer.add(1, 0, 1, payload)
+    return writer.build()
 
 
 class QuickTests(unittest.IsolatedAsyncioTestCase):
@@ -36,10 +44,10 @@ class QuickTests(unittest.IsolatedAsyncioTestCase):
         self.other.mkdir(parents=True)
         self.save = self.saves / "Город.sims3"
         self.save.mkdir(parents=True)
-        (self.save / "Meta.data").write_bytes(b"meta")
-        (self.save / "TravelDB.package").write_bytes(b"world data")
+        (self.save / "Meta.data").write_bytes(native_file(b"meta"))
+        (self.save / "TravelDB.package").write_bytes(native_file(b"world data"))
         import os
-        (self.save / "Town.nhd").write_bytes(os.urandom(600000))
+        (self.save / "Town.nhd").write_bytes(native_file(os.urandom(600000)))
         self.original = tree_hash(self.save)
         for saves in (self.saves, self.other):
             mods = saves.parent / "Mods"
@@ -97,8 +105,8 @@ class QuickTests(unittest.IsolatedAsyncioTestCase):
             cid = "deadbeefab123456"
             new = self.saves / f"Coop_{cid}.sims3"
             new.mkdir()
-            (new / "Town.nhd").write_bytes(b"fresh")
-            (new / "Meta.data").write_bytes(b"metadata")
+            (new / "Town.nhd").write_bytes(native_file(b"fresh"))
+            (new / "Meta.data").write_bytes(native_file(b"metadata"))
             path = self.root / "checkpoint.zip"
             metadata = {"id": cid, "epoch": "session", "revision": 8}
             info = make_archive(new, path, metadata)
@@ -107,12 +115,13 @@ class QuickTests(unittest.IsolatedAsyncioTestCase):
             store.chunk(cid, 0, path.read_bytes())
             store.commit(cid)
             async with asyncio.timeout(10):
-                while not (self.other / new.name).exists():
+                while not (Path(self.guest["backups"]) / new.name).exists():
                     if task.done():
                         task.result()
                     await asyncio.sleep(.05)
             self.assertTrue(room.claimed)
-            self.assertEqual(tree_hash(self.other / new.name), tree_hash(new))
+            self.assertEqual(tree_hash(Path(self.guest["backups"]) / new.name), tree_hash(new))
+            self.assertFalse((self.other / new.name).exists())
             self.assertEqual(tree_hash(self.save), self.original)
         finally:
             task.cancel()
@@ -144,8 +153,8 @@ class QuickTests(unittest.IsolatedAsyncioTestCase):
             cid = "abcd12340000eeee"
             new = self.other / f"Coop_{cid}.sims3"
             new.mkdir()
-            (new / "Town.nhd").write_bytes(b"new desktop world")
-            (new / "Meta.data").write_bytes(b"new desktop metadata")
+            (new / "Town.nhd").write_bytes(native_file(b"new desktop world"))
+            (new / "Meta.data").write_bytes(native_file(b"new desktop metadata"))
             path = self.root / "checkpoint.zip"
             metadata = {"id": cid, "epoch": "session", "revision": 8}
             info = make_archive(new, path, metadata)
@@ -174,6 +183,17 @@ class QuickTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(room.claimed)
         self.assertEqual(cities(self.other), [])
         self.assertFalse((self.root / "g/guest.json").exists())
+
+    async def test_guest_can_reject_a_known_bad_city_before_install(self):
+        room = await self.open_room()
+        with patch("sims3coop.save_check.WORKSPACE", self.root):
+            set_blocked(self.original, True)
+            with self.assertRaisesRegex(ValueError, "заблокирован"):
+                await join(self.guest, room.ip, room.code, self.logs.append, lambda: None,
+                           room.port, room.game_port)
+        self.assertFalse(list(self.other.iterdir()))
+        self.assertFalse((self.root / "g/guest.json").exists())
+        self.assertEqual(tree_hash(self.save), self.original)
 
     async def test_wrong_code_and_content_cannot_fetch_invite_or_city(self):
         room = await self.open_room()

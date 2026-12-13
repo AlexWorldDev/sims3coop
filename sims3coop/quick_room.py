@@ -13,6 +13,7 @@ from .client import connect
 from .content_sync import reconcile
 from .pairing import address, Beacon, CHUNK, discover, Link, pin, PORT
 from .quick_setup import create_host_room, publish, VERSION
+from .save_check import require_allowed
 from .session import tree_hash
 
 GAME_PORT = 37464
@@ -148,6 +149,7 @@ class Room:
                 await link.tell(direction_error=True)
                 self.report("Установите одинаковое значение «Город гостя» на обоих ПК.")
                 return
+            self.external_backups = self.reverse or request.get("external_backups") is True
             review = self.data.get("review") and request.get("review") is True
             if not review and request.get("content") != self.data["content"]:
                 await link.tell(mismatch=self.data["groups"])
@@ -169,6 +171,7 @@ class Room:
                 city_hash = request.get("city_hash")
                 if not isinstance(city_hash, str) or not re.fullmatch("[0-9a-f]{64}", city_hash):
                     raise ValueError("Нет контрольной суммы города гостя")
+                require_allowed(city_hash)
                 self.closed()
                 await link.tell(send_city=True)
                 self.report("Получаю город с ПК гостя…")
@@ -212,7 +215,7 @@ class Room:
                     continue
                 self.report("Передаю новое сохранение гостю…")
                 await send_city(link, self.server.store.folder / (cid + ".zip"), sha, f"Coop_{cid}.sims3", cid)
-                self.report(f"Гость подтвердил резервную копию Coop_{cid} вне Saves." if self.reverse
+                self.report(f"Гость подтвердил резервную копию Coop_{cid} вне Saves." if self.external_backups
                             else f"Гость подтвердил сохранение Coop_{cid}.")
             else:
                 await link.tell(ping=True)
@@ -244,7 +247,7 @@ async def join(data, ip, code, report, closed, port=PORT, game_port=GAME_PORT):
             raise ValueError("Проверьте код и IP хоста. Код действует 30 минут для одного гостя.") from exc
         reverse = data.get("guest_city", False)
         await link.tell(content=data["content"], guest_city=reverse, city_hash=data.get("city_hash"),
-                        review=bool(data.get("review")))
+                        review=bool(data.get("review")), external_backups=True)
         reply = await link.message()
         if reply.get("review") is True and data.get("review"):
             await reconcile(link, data, report, closed)
@@ -272,6 +275,7 @@ async def join(data, ip, code, report, closed, port=PORT, game_port=GAME_PORT):
                 or manifest["content_sha256"] != data["content"] or invite["root_hashes"] != list(data["groups"].values())
                 or not re.fullmatch("[0-9a-f]{64}", manifest["save_sha256"])):
             raise ValueError("Не совпадают настройки комнаты")
+        require_allowed(manifest["save_sha256"])
         await probe(ip, game_port, invite)
         if reverse:
             if manifest["save_sha256"] != data["city_hash"]:
@@ -282,8 +286,8 @@ async def join(data, ip, code, report, closed, port=PORT, game_port=GAME_PORT):
         folder = Path(data["inventory"]).parent
         with (folder / "guest.json").open("x", encoding="utf-8") as file:
             json.dump(invite, file)
+        link.backups = Path(data["backups"])
         if reverse:
-            link.backups = Path(data["backups"])
             await link.tell(confirmed=data["city_hash"])
         data.update(host=ip, save=str(save), invite=str(folder / "guest.json"))
         return link
@@ -298,6 +302,8 @@ async def follow(link, saves, report):
         if header == {"ping": True}:
             await link.tell(pong=True)
         else:
-            backups = getattr(link, "backups", None)
-            city = await receive_city(link, header, backups or Path(saves), report, backup=bool(backups))
-            report(f"Резервная копия вне Saves · {city}" if backups else f"Сохранение установлено · {city.name}")
+            backups = Path(link.backups)
+            if backups.resolve().is_relative_to(Path(saves).resolve()):
+                raise ValueError("Выберите каталог резервных копий вне Saves.")
+            city = await receive_city(link, header, backups, report, backup=True)
+            report(f"Резервная копия вне Saves · {city}")

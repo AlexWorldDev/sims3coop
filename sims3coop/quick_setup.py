@@ -7,11 +7,11 @@ import string
 import tempfile
 
 from .checkpoints import make_archive, restore_archive, verify_archive
-from .cli import check_save
 from .content_sync import scan
 from .install import loads_packages, PROBE
 from .kit import ENGINE, SCRIPT, digest, install_kit
 from .paths import RESOURCES
+from .save_check import require_allowed, validate_city
 from .session import make_manifest, tree_hash
 from .session_v2 import create_session
 
@@ -66,7 +66,9 @@ def publish(archive, saves, sha, name, expected=None, checkpoint=None):
     with tempfile.TemporaryDirectory(dir=saves, prefix=".s3c-") as tmp:
         staged = Path(tmp) / "city"
         restore_archive(archive, staged, sha)
-        actual = tree_hash(check_save(staged))
+        validate_city(staged)
+        actual = tree_hash(staged)
+        require_allowed(actual)
         if expected and actual != expected:
             raise ValueError("Контрольная сумма города не совпала")
         for index in range(1000):
@@ -110,8 +112,10 @@ def prepare(game, saves, folder, report, closed, source=None, kit=None, *, guest
         source = Path(source)
         if source.suffix.lower() != ".sims3" or not source.is_dir() or source.resolve() != source.absolute():
             raise ValueError("Выберите папку города .sims3 без ссылок")
-        check_save(source)
+        report("Проверяю структуру исходного города…")
+        validate_city(source)
         check_files([p.name if p.is_file() else "/" for p in source.iterdir()])
+        require_allowed(tree_hash(source))
     mods = saves.parent / "Mods"
     hashes = json.loads((kit / "hashes.json").read_text(encoding="utf-8"))
     cfg = mods / "Resource.cfg"
@@ -129,9 +133,9 @@ def prepare(game, saves, folder, report, closed, source=None, kit=None, *, guest
               "saves": str(saves), "player": "one" if host else "two", "guest_city": guest_city,
               "review": review}
     scan(result, report)
-    if guest_city and not host:
-        # A later checkpoint originates on the other PC. Never let the game
-        # enumerate it automatically on the computer providing the city.
+    if not host:
+        # A running guest only needs the starting city in the game's menu.
+        # Keep every later host checkpoint outside the live profile.
         backups = folder / "backups"
         backups.mkdir()
         result["backups"] = str(backups)

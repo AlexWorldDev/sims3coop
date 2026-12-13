@@ -38,6 +38,7 @@ def build():
     variant.add_argument("--pause", action="store_true", help="Quick start with automatic pause for shared cities")
     variant.add_argument("--city", action="store_true", help="Quick start with selectable city source")
     variant.add_argument("--match", action="store_true", help="Quick start with interactive file comparison")
+    variant.add_argument("--guard", action="store_true", help="Check save structure and isolate guest checkpoints")
     parser.add_argument("--runtime", default="9.0.17")
     parser.add_argument("--dotnet-home", type=Path, default=Path(os.environ["ProgramFiles"]) / "dotnet")
     args = parser.parse_args()
@@ -90,7 +91,8 @@ def build():
                         "--add-data", f"{ROOT / 'docs/first-session.md'};docs",
                         str(ROOT / "tools/portable.py")], check=True, cwd=ROOT)
         exe = stage / "Sims3Coop.exe"
-        target = out / ("Sims3Coop-Match.exe" if args.match else
+        target = out / ("Sims3Coop-Guard.exe" if args.guard else
+                        "Sims3Coop-Match.exe" if args.match else
                         "Sims3Coop-City.exe" if args.city else
                         "Sims3Coop-Pause.exe" if args.pause else
                         "Sims3Coop-Easy.exe" if args.easy else

@@ -3,6 +3,7 @@ import asyncio
 from pathlib import Path
 import tempfile
 
+from third_party.sims3_mcp.dbpf import PackageWriter
 from .checkpoints import make_archive
 from .kit import ENGINE, SCRIPT
 from .pairing import discover
@@ -10,6 +11,12 @@ from .quick_room import Room, follow, join
 from .quick_setup import prepare
 from .recovery import disable_coop, script_only
 from .session import tree_hash
+
+
+def native_file(payload):
+    writer = PackageWriter()
+    writer.add(1, 0, 1, payload)
+    return writer.build()
 
 
 class DemoReview:
@@ -33,8 +40,8 @@ async def demo(game):
         root = Path(work).resolve()
         source = root / "Хост/Saves/Сансет.sims3"
         source.mkdir(parents=True)
-        (source / "Meta.data").write_bytes(b"fixture")
-        (source / "Town.nhd").write_bytes(b"initial")
+        (source / "Meta.data").write_bytes(native_file(b"fixture"))
+        (source / "Town.nhd").write_bytes(native_file(b"initial"))
         saves = root / "Гость/Saves"
         saves.parent.mkdir()
         # A real profile retains Options.ini even after all mods are removed.
@@ -55,12 +62,13 @@ async def demo(game):
             print("MATCH:ok")
             if tree_hash(source) != tree_hash(guest["save"]) or tree_hash(source) != tree_hash(host["save"]):
                 raise ValueError("City mismatch in quick setup")
+            initial = tree_hash(saves)
             task = asyncio.create_task(follow(link, saves, print))
             cid = "abcd12340000eeee"
             city = source.parent / f"Coop_{cid}.sims3"
             city.mkdir()
-            (city / "Town.nhd").write_bytes(b"updated")
-            (city / "Meta.data").write_bytes(b"fixture")
+            (city / "Town.nhd").write_bytes(native_file(b"updated"))
+            (city / "Meta.data").write_bytes(native_file(b"fixture"))
             archive = root / "save.zip"
             metadata = {"id": cid, "epoch": "quick-demo", "revision": 5}
             info = make_archive(city, archive, metadata)
@@ -69,12 +77,13 @@ async def demo(game):
             store.chunk(cid, 0, archive.read_bytes())
             store.commit(cid)
             async with asyncio.timeout(15):
-                while not (saves / city.name).exists():
+                while not (Path(guest["backups"]) / city.name).exists():
                     if task.done():
                         task.result()
                     await asyncio.sleep(.1)
-            if tree_hash(saves / city.name) != tree_hash(city):
+            if tree_hash(Path(guest["backups"]) / city.name) != tree_hash(city) or tree_hash(saves) != initial:
                 raise ValueError("Checkpoint mismatch in quick setup")
+            print("GUARD:ok")
         finally:
             if task:
                 task.cancel()
@@ -86,8 +95,8 @@ async def demo(game):
         # never install desktop checkpoints into its own live Saves folder.
         original = saves / "Свой.sims3"
         original.mkdir()
-        (original / "Meta.data").write_bytes(b"guest metadata")
-        (original / "Town.nhd").write_bytes(b"guest city")
+        (original / "Meta.data").write_bytes(native_file(b"guest metadata"))
+        (original / "Town.nhd").write_bytes(native_file(b"guest city"))
         desktop = prepare(game, source.parent, root / "desktop", print, lambda: None, guest_city=True)
         laptop = prepare(game, saves, root / "laptop", print, lambda: None, original, guest_city=True)
         before = tree_hash(saves)

@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from .paths import RESOURCES, WORKSPACE as ROOT, worker_command
 from .recovery import disable_coop, install_probe, profile_for, relocate_city, report, script_only, set_windowed
+from .save_check import blocked, inspect_city, set_blocked
 
 
 def require_closed_game():
@@ -176,8 +177,8 @@ class Launcher:
         box = ttk.Frame(window, padding=12)
         box.pack(fill="both", expand=True)
         ttk.Label(box, text=f"Профиль · {profile}\n\n"
-                  "Если меню потемнело после передачи города, закройте игру и уберите из Saves только проблемную копию Coop_… .sims3. "
-                  "Её можно вернуть из Sims3Coop-Hidden. Если сбой остался, проверьте запуск без коопа и скопируйте отчёт.",
+                  "Проверить город можно прямо из резервной папки. Если меню потемнело после передачи, закройте игру "
+                  "и уберите из Saves проблемную копию Coop_… .sims3. Её можно вернуть из Sims3Coop-Hidden.",
                   wraplength=660).pack(anchor="w")
         cities = ttk.Frame(box)
         cities.pack(fill="x", pady=(8, 0))
@@ -214,6 +215,52 @@ class Launcher:
             self.root.clipboard_append(text.get("1.0", "end-1c"))
             status.set("Отчёт скопирован. Перед отправкой просмотрите текст.")
 
+        def inspect():
+            if self.quick.active or self.closing or any(job.poll() is None for job in self.jobs.values()):
+                raise ValueError("Сначала нажмите «Остановить всё» и дождитесь завершения.")
+            choice = filedialog.askdirectory(parent=window, title="Проверить папку .sims3 без установки",
+                                            initialdir=profile.parent)
+            if not choice:
+                return
+            result = queue.Queue()
+            status.set("Проверяю город без загрузки в игру…")
+            check_button.state(["disabled"])
+
+            def read_city():
+                try:
+                    result.put(inspect_city(choice))
+                except Exception as exc:
+                    result.put((None, str(exc)))
+
+            def finish():
+                if not window.winfo_exists():
+                    return
+                try:
+                    fingerprint, details = result.get_nowait()
+                except queue.Empty:
+                    window.after(100, lambda: self.safely(finish))
+                    return
+                check_button.state(["!disabled"])
+                text.configure(state="normal")
+                text.insert("end", "\n\nПроверка города\n" + details)
+                text.see("end")
+                text.configure(state="disabled")
+                if not fingerprint:
+                    status.set("Не удалось проверить эту папку.")
+                    return
+                target = not blocked(fingerprint)
+                action = "Заблокировать эту копию" if target else "Снять блокировку этой копии"
+                status.set("Проверка завершена. Папка города не изменена.")
+                if messagebox.askyesno("Проверка города", f"{Path(choice).name}\n{details}\n\n"
+                        f"{action} для быстрого входа на этом ПК?\n"
+                        "Учитывается содержимое даже при другом имени. Уже установленные города останутся на месте.",
+                        parent=window, default=messagebox.NO):
+                    set_blocked(fingerprint, target)
+                    status.set(("Блокировка включена · " if target else "Блокировка снята · ") + fingerprint[:12])
+
+            threading.Thread(target=read_city, daemon=True).start()
+            window.after(100, lambda: self.safely(finish))
+
         def move_city(restore):
             if self.closing or self.quick.active or any(job.poll() is None for job in self.jobs.values()):
                 raise ValueError("Сначала нажмите «Остановить всё» и дождитесь завершения.")
@@ -231,6 +278,8 @@ class Launcher:
                 status.set("Город перемещён в " + str(target))
                 self.messages.put(status.get())
 
+        check_button = ttk.Button(cities, text="Проверить город…", command=lambda: self.safely(inspect))
+        check_button.pack(side="left", padx=3)
         for label, restore in (("Убрать копию из Saves", False), ("Вернуть копию в Saves", True)):
             ttk.Button(cities, text=label, command=lambda r=restore: self.safely(lambda: move_city(r))).pack(side="left", padx=3)
         if (RESOURCES / "kit/hashes.json").is_file():

@@ -146,8 +146,7 @@ class QuickPanel:
         else:
             self.city_fields.grid_remove()
         self.action.configure(text="Установить и создать комнату" if host else "Установить и войти")
-        self.hint.set("Закройте игру. Гость по коду получит копию выбранного города и следующих общих сохранений."
-                      if host else "Закройте игру. Город и последующие сохранения добавятся в Saves отдельными копиями.")
+        self.hint.set("Закройте игру. Гость получит исходный город в Saves. Последующие копии хранятся у гостя вне Saves.")
         if self.reverse.get():
             self.hint.set("Оба включите «Город гостя». Гость передаёт город хосту. Новые сохранения хоста на ПК гостя останутся вне Saves.")
             if not host:
@@ -157,7 +156,7 @@ class QuickPanel:
         if host:
             self.app.save_button.state(["!disabled"])
         else:
-            self.app.save_label.set("Копии вне Saves" if self.reverse.get() else "Копии приходят автоматически")
+            self.app.save_label.set("Копии вне Saves")
             self.app.save_button.state(["disabled"])
 
     def launch_game(self):
