@@ -11,7 +11,8 @@ from .authoritative_net import AuthoritativeServer
 from .checkpoints import MAX_ARCHIVE, digest_file
 from .client import connect
 from .pairing import address, Beacon, CHUNK, discover, Link, pin, PORT
-from .quick_setup import publish, VERSION
+from .quick_setup import create_host_room, publish, VERSION
+from .session import tree_hash
 
 GAME_PORT = 37464
 
@@ -23,10 +24,10 @@ async def send_city(link, path, sha, name, checkpoint=None):
         while chunk := stream.read(CHUNK):
             await link.send(chunk)
     if await link.message(300) != {"installed": sha}:
-        raise ValueError("Гость не подтвердил установку города")
+        raise ValueError("Получатель не подтвердил проверку города")
 
 
-async def receive_city(link, header, saves, report, expected=None, closed=None):
+async def receive_city(link, header, saves, report, expected=None, closed=None, *, backup=False):
     size, sha, cid = header["size"], header["sha"], header["checkpoint"]
     if (type(size) is not int or not 1 <= size <= MAX_ARCHIVE or not re.fullmatch("[0-9a-f]{64}", sha)
             or (expected is not None and cid is not None)
@@ -48,7 +49,7 @@ async def receive_city(link, header, saves, report, expected=None, closed=None):
                     report(f"Получаю город · {mark * 10}%")
         if await asyncio.to_thread(digest_file, path) != sha:
             raise ValueError("Ошибка проверки архива")
-        report("Проверяю город и добавляю копию в Saves…")
+        report("Проверяю копию для хранения вне Saves…" if backup else "Проверяю город и добавляю копию в Saves…")
         if closed:
             closed()
         # Do not let Stop remove the temporary ZIP while a worker is reading it.
@@ -67,7 +68,7 @@ async def probe(ip, port, invitation):
 
 
 class Room:
-    def __init__(self, data, ip, report, game_port=GAME_PORT, port=PORT):
+    def __init__(self, data, ip, report, game_port=GAME_PORT, port=PORT, *, closed=None):
         self.data, self.ip, self.report = data, address(ip), report
         self.game_port, self.port = game_port, port
         self.discovery_port = port
@@ -76,13 +77,31 @@ class Room:
         self.attempts = 0
         self.tasks = set()
         self.beacon = self.transfer = self.game = None
-        self.server = AuthoritativeServer(data["server"], Path(data["config"]).parent / "authority")
+        self.reverse = data.get("guest_city", False)
+        if self.reverse and closed is None:
+            raise ValueError("Для получения города необходимо проверить, что игра закрыта")
+        self.closed = closed
+        self.ready = asyncio.Event()
+        self.failed = False
+        self.server = None
+
+    async def open_game(self):
+        self.server = AuthoritativeServer(self.data["server"], Path(self.data["config"]).parent / "authority")
+        await self.game.start_serving()
+        await probe(self.ip, self.game_port, json.loads(Path(self.data["invite"]).read_text(encoding="utf-8")))
+
+    async def handle_game(self, reader, writer):
+        await self.server.handle(reader, writer)
 
     async def start(self):
         try:
-            self.game = await asyncio.start_server(self.server.handle, self.ip, self.game_port)
+            # Reserve the port before showing the code. A guest-provided city
+            # must be verified locally before creating the game credentials.
+            self.game = await asyncio.start_server(self.handle_game, self.ip, self.game_port, start_serving=False)
             self.game_port = self.game.sockets[0].getsockname()[1]
-            await probe(self.ip, self.game_port, json.loads(Path(self.data["invite"]).read_text(encoding="utf-8")))
+            if not self.reverse:
+                await self.open_game()
+                self.ready.set()
             self.deadline = time.monotonic() + 1800
             self.transfer = await asyncio.start_server(self.accept, self.ip, self.port)
             self.port = self.transfer.sockets[0].getsockname()[1]
@@ -110,6 +129,7 @@ class Room:
     def expire(self):
         self.stop_pairing()
         if not self.claimed:
+            self.failed = True
             self.report("Код больше не действует. Остановите комнату и создайте новую.")
 
     async def accept(self, reader, writer):
@@ -122,6 +142,10 @@ class Room:
             self.attempts += 1
             link = await Link.open(reader, writer, self.code, True)
             request = await link.message()
+            if request.get("guest_city", False) is not self.reverse:
+                await link.tell(direction_error=True)
+                self.report("Установите одинаковое значение «Город гостя» на обоих ПК.")
+                return
             if request.get("content") != self.data["content"]:
                 await link.tell(mismatch=self.data["groups"])
                 self.report("У гостя отличается установленный контент. Передача не началась.")
@@ -130,12 +154,33 @@ class Room:
             # connection is lost before receipt of the final archive block.
             self.claimed = True
             self.stop_pairing()
+            if self.reverse:
+                city_hash = request.get("city_hash")
+                if not isinstance(city_hash, str) or not re.fullmatch("[0-9a-f]{64}", city_hash):
+                    raise ValueError("Нет контрольной суммы города гостя")
+                self.closed()
+                await link.tell(send_city=True)
+                self.report("Получаю город с ПК гостя…")
+                save = await receive_city(link, await link.message(), Path(self.data["saves"]), self.report,
+                                          city_hash, self.closed)
+                manifest = {"game_version": VERSION, "content_sha256": self.data["content"], "save_sha256": city_hash}
+                create_host_room(self.data, save, manifest)
+                await self.open_game()
             await link.tell(invite=self.data["guest"])
-            self.report("Код принят. Отправляю копию города…")
-            await send_city(link, self.data["archive"], self.data["sha"], Path(self.data["save"]).name)
-            self.report("Город установлен у гостя. Откройте его на обоих ПК и поставьте игру на паузу.")
+            if self.reverse:
+                if await link.message(90) != {"confirmed": city_hash}:
+                    raise ValueError("Гость не подтвердил исходный город")
+                self.ready.set()
+            else:
+                self.report("Код принят. Отправляю копию города…")
+                await send_city(link, self.data["archive"], self.data["sha"], Path(self.data["save"]).name)
+            self.report("Город проверен на обоих ПК. Откройте его и оставьте игру на паузе.")
             await self.push_checkpoints(link)
-        except Exception:
+        except Exception as exc:
+            if self.claimed and not self.ready.is_set():
+                self.failed = True
+            if self.reverse and self.claimed and not self.ready.is_set() and isinstance(exc, (ValueError, OSError)):
+                self.report("Не удалось принять город гостя. " + str(exc))
             self.report("Передача прервана. Для повторного входа создайте новую комнату." if self.claimed
                         else "Связь с гостем прервалась или код неверен. Повторите вход.")
         finally:
@@ -156,7 +201,8 @@ class Room:
                     continue
                 self.report("Передаю новое сохранение гостю…")
                 await send_city(link, self.server.store.folder / (cid + ".zip"), sha, f"Coop_{cid}.sims3", cid)
-                self.report(f"Гость подтвердил сохранение Coop_{cid}.")
+                self.report(f"Гость подтвердил резервную копию Coop_{cid} вне Saves." if self.reverse
+                            else f"Гость подтвердил сохранение Coop_{cid}.")
             else:
                 await link.tell(ping=True)
                 if await link.message() != {"pong": True}:
@@ -170,7 +216,8 @@ class Room:
         for task in list(self.tasks):
             task.cancel()
         await asyncio.gather(*list(self.tasks), return_exceptions=True)
-        await self.server.close()
+        if self.server:
+            await self.server.close()
         for listener in (self.game, self.transfer):
             if listener:
                 await listener.wait_closed()
@@ -184,13 +231,26 @@ async def join(data, ip, code, report, closed, port=PORT, game_port=GAME_PORT):
             link = await Link.open(reader, writer, pin(code), False)
         except Exception as exc:
             raise ValueError("Проверьте код и IP хоста. Код действует 30 минут для одного гостя.") from exc
-        await link.tell(content=data["content"])
+        reverse = data.get("guest_city", False)
+        await link.tell(content=data["content"], guest_city=reverse, city_hash=data.get("city_hash"))
         reply = await link.message()
+        if reply.get("direction_error"):
+            raise ValueError("На обоих ПК настройка «Город гостя» должна совпадать.")
         if "mismatch" in reply:
             other = reply["mismatch"]
             diff = [k for k in ("Игра и DLC", "DCCache", "Mods", "InstalledWorlds")
                     if other.get(k) != data["groups"].get(k)]
             raise ValueError("Содержимое двух ПК отличается. Проверьте " + ", ".join(diff))
+        if reverse:
+            if reply != {"send_city": True}:
+                raise ValueError("Хост не принимает город гостя. Проверьте версию и настройку «Город гостя».")
+            closed()
+            save = Path(data["save"])
+            if await asyncio.to_thread(tree_hash, save) != data["city_hash"]:
+                raise ValueError("Город изменился во время подключения.")
+            report("Отправляю выбранный город хосту…")
+            await send_city(link, data["archive"], data["sha"], save.name)
+            reply = await link.message()
         invite = reply["invite"]
         manifest = invite["manifest"]
         if (invite["player"] != "two" or manifest["protocol"] != 2 or manifest["game_version"] != VERSION
@@ -198,10 +258,18 @@ async def join(data, ip, code, report, closed, port=PORT, game_port=GAME_PORT):
                 or not re.fullmatch("[0-9a-f]{64}", manifest["save_sha256"])):
             raise ValueError("Не совпадают настройки комнаты")
         await probe(ip, game_port, invite)
-        save = await receive_city(link, await link.message(), Path(data["saves"]), report, manifest["save_sha256"], closed)
+        if reverse:
+            if manifest["save_sha256"] != data["city_hash"]:
+                raise ValueError("Хост подтвердил другой город.")
+            closed()
+        else:
+            save = await receive_city(link, await link.message(), Path(data["saves"]), report, manifest["save_sha256"], closed)
         folder = Path(data["inventory"]).parent
         with (folder / "guest.json").open("x", encoding="utf-8") as file:
             json.dump(invite, file)
+        if reverse:
+            link.backups = Path(data["backups"])
+            await link.tell(confirmed=data["city_hash"])
         data.update(host=ip, save=str(save), invite=str(folder / "guest.json"))
         return link
     except BaseException:
@@ -215,5 +283,6 @@ async def follow(link, saves, report):
         if header == {"ping": True}:
             await link.tell(pong=True)
         else:
-            city = await receive_city(link, header, Path(saves), report)
-            report(f"Сохранение установлено · {city.name}")
+            backups = getattr(link, "backups", None)
+            city = await receive_city(link, header, backups or Path(saves), report, backup=bool(backups))
+            report(f"Резервная копия вне Saves · {city}" if backups else f"Сохранение установлено · {city.name}")

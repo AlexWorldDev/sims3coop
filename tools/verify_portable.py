@@ -67,8 +67,11 @@ def verify(root, name="Sims3Coop.exe"):
     assert "PASS:" in demo
     game = root / "offline-sample/Game/Bin"
     fixture(game)
-    if exe.name in ("Sims3Coop-Easy.exe", "Sims3Coop-Pause.exe"):
-        assert "QUICK:ok" in run("quick-demo", "--game-bin", game)
+    if exe.name in ("Sims3Coop-Easy.exe", "Sims3Coop-Pause.exe", "Sims3Coop-City.exe"):
+        quick = run("quick-demo", "--game-bin", game)
+        assert "QUICK:ok" in quick
+        if exe.name == "Sims3Coop-City.exe":
+            assert "GUEST-CITY:ok" in quick
     mods = root / "dummy-profile/Mods"
     log = run("install-kit", "--game-bin", game, "--mods", mods)
     assert "Пакеты установлены" in log
@@ -138,12 +141,14 @@ if __name__ == "__main__":
     variant.add_argument("--sync", action="store_true")
     variant.add_argument("--easy", action="store_true")
     variant.add_argument("--pause", action="store_true")
+    variant.add_argument("--city", action="store_true")
     args = parser.parse_args()
     if not __debug__ or sys.platform != "win32":
         raise RuntimeError("Use Windows Python without -O")
     (ROOT / "local").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "local") as tmp:
-        verify(Path(tmp), "Sims3Coop-Pause.exe" if args.pause else
+        verify(Path(tmp), "Sims3Coop-City.exe" if args.city else
+               "Sims3Coop-Pause.exe" if args.pause else
                "Sims3Coop-Easy.exe" if args.easy else
                "Sims3Coop-Sync.exe" if args.sync else
                "Sims3Coop-Startup.exe" if args.startup else

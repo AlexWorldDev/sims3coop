@@ -9,6 +9,7 @@ import tempfile
 from .kit import ENGINE, SCRIPT, digest
 from .install import PROBE, loads_packages, probe_bytes
 from .paths import RESOURCES
+from .quick_setup import CITY
 
 
 def profile_for(saves):
@@ -24,6 +25,23 @@ def profile_for(saves):
 def _backup(profile):
     # Stay on the same volume for renames. Never put backups under Mods or Saves.
     return Path(tempfile.mkdtemp(prefix="Sims3Coop-backup-", dir=profile))
+
+
+def relocate_city(saves, selected, *, restore=False):
+    """Move exactly one launcher-named city between Saves and a sibling folder."""
+    profile = profile_for(saves)
+    live, hidden = profile / "Saves", profile / "Sims3Coop-Hidden"
+    source, dest = (hidden, live) if restore else (live, hidden)
+    selected = Path(selected).absolute()
+    if (selected.parent != source or not CITY.fullmatch(selected.name) or not selected.is_dir()
+            or selected.is_symlink() or selected.resolve() != selected or dest.resolve() != dest):
+        raise ValueError("Выберите только папку Coop_… .sims3 из указанного каталога. Ссылки не поддерживаются.")
+    target = dest / selected.name
+    if target.exists() or target.is_symlink():
+        raise ValueError("Такая копия уже есть в папке назначения. Перезапись запрещена.")
+    dest.mkdir(exist_ok=True)
+    selected.rename(target)
+    return target
 
 
 def install_probe(saves):

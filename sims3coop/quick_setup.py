@@ -80,7 +80,14 @@ def publish(archive, saves, sha, name, expected=None, checkpoint=None):
     raise ValueError("Не удалось выбрать свободное имя города")
 
 
-def prepare(game, saves, folder, report, closed, source=None, kit=None):
+def create_host_room(data, save, manifest):
+    room = Path(data["inventory"]).parent / "room"
+    config, _, guest = create_session(manifest, room, allow_shared=True, root_hashes=list(data["groups"].values()))
+    data.update(save=str(save), config=str(room / "server.json"), invite=str(room / "host.json"),
+                guest=guest, server=config)
+
+
+def prepare(game, saves, folder, report, closed, source=None, kit=None, *, guest_city=False):
     try:
         import spake2
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -126,9 +133,16 @@ def prepare(game, saves, folder, report, closed, source=None, kit=None):
             labels.append(label)
     data = {"format": 1, "roots": roots}
     (folder / "inventory.json").write_text(json.dumps(data), encoding="utf-8")
+    host = not source if guest_city else bool(source)
     result = {"inventory": str(folder / "inventory.json"), "content": content_hash(data), "game": str(game),
-              "saves": str(saves), "player": "one" if source else "two",
+              "saves": str(saves), "player": "one" if host else "two", "guest_city": guest_city,
               "groups": dict(zip(labels, (r["sha256"] for r in roots)))}
+    if guest_city and not host:
+        # A later checkpoint originates on the other PC. Never let the game
+        # enumerate it automatically on the computer providing the city.
+        backups = folder / "backups"
+        backups.mkdir()
+        result["backups"] = str(backups)
     if source:
         closed()
         report("Готовлю отдельную копию города…")
@@ -138,8 +152,7 @@ def prepare(game, saves, folder, report, closed, source=None, kit=None):
         info = make_archive(source, archive, {"city": name})
         closed()
         save = publish(archive, saves, info["sha256"], name, manifest["save_sha256"])
-        room = folder / "room"
-        config, _, guest = create_session(manifest, room, allow_shared=True, root_hashes=list(result["groups"].values()))
-        result.update(save=str(save), config=str(room / "server.json"), invite=str(room / "host.json"),
-                      guest=guest, server=config, archive=archive, sha=info["sha256"])
+        result.update(save=str(save), archive=archive, sha=info["sha256"], city_hash=manifest["save_sha256"])
+        if host:
+            create_host_room(result, save, manifest)
     return result

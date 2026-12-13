@@ -56,4 +56,42 @@ async def demo(game):
             if link:
                 await link.close()
             await room.close()
+        # Reverse the source on the same pair of profiles. The guest should
+        # never install desktop checkpoints into its own live Saves folder.
+        original = saves / "Свой.sims3"
+        original.mkdir()
+        (original / "Meta.data").write_bytes(b"guest metadata")
+        (original / "Town.nhd").write_bytes(b"guest city")
+        desktop = prepare(game, source.parent, root / "desktop", print, lambda: None, guest_city=True)
+        laptop = prepare(game, saves, root / "laptop", print, lambda: None, original, guest_city=True)
+        before = tree_hash(saves)
+        reverse = Room(desktop, "127.0.0.1", print, 0, 0, closed=lambda: None)
+        await reverse.start()
+        link = task = None
+        try:
+            link = await join(laptop, reverse.ip, reverse.code, print, lambda: None, reverse.port, reverse.game_port)
+            await asyncio.wait_for(reverse.ready.wait(), 10)
+            if tree_hash(desktop["save"]) != tree_hash(original):
+                raise ValueError("Guest city mismatch")
+            task = asyncio.create_task(follow(link, saves, print))
+            store = reverse.server.store
+            store.begin(cid, info["size"], info["sha256"], metadata)
+            store.chunk(cid, 0, archive.read_bytes())
+            store.commit(cid)
+            backup = Path(laptop["backups"]) / city.name
+            async with asyncio.timeout(15):
+                while not backup.exists():
+                    if task.done():
+                        task.result()
+                    await asyncio.sleep(.1)
+            if tree_hash(backup) != tree_hash(city) or tree_hash(saves) != before:
+                raise ValueError("Guest backup affected live saves")
+        finally:
+            if task:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            if link:
+                await link.close()
+            await reverse.close()
+        print("GUEST-CITY:ok")
     print("QUICK:ok")

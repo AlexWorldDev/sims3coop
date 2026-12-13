@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from sims3coop.kit import ENGINE, SCRIPT
 from sims3coop.launcher import require_closed_game
-from sims3coop.recovery import disable_coop, install_probe, profile_for, report, set_windowed
+from sims3coop.recovery import disable_coop, install_probe, profile_for, relocate_city, report, set_windowed
 from sims3coop.install import PROBE, script_keys
 from third_party.sims3_mcp.dbpf import TYPE_XML, Package
 
@@ -27,6 +27,27 @@ class RecoveryTests(unittest.TestCase):
         self.cache.write_bytes(b"cache")
         self.ini = self.root / "Options.ini"
         self.ini.write_bytes(b"\xef\xbb\xbffullScreen = 1\r\nresolution = 1600 900 60\r\nother = \xff\r\n")
+
+    def test_hide_and_restore_one_selected_shared_city_only(self):
+        broken = self.saves / "Coop_fedcba1234.sims3"
+        original = self.saves / "Family.sims3"
+        for folder in (broken, original):
+            folder.mkdir()
+            (folder / "city.nhd").write_bytes(b"untouched")
+        for candidate in (original, self.saves, self.root / broken.name):
+            with self.assertRaises(ValueError):
+                relocate_city(self.saves, candidate)
+        backup = relocate_city(self.saves, broken)
+        self.assertEqual(backup, self.root / "Sims3Coop-Hidden" / broken.name)
+        self.assertFalse(broken.exists())
+        self.assertTrue(original.is_dir())
+        broken.mkdir()
+        with self.assertRaises(ValueError):
+            relocate_city(self.saves, backup, restore=True)
+        broken.rmdir()
+        self.assertEqual(relocate_city(self.saves, backup, restore=True), broken)
+        self.assertEqual((broken / "city.nhd").read_bytes(), b"untouched")
+        self.assertEqual(self.cache.read_bytes(), b"cache")
 
     def test_only_exact_package_names_and_cache_move_outside_mods(self):
         town = self.saves / "World.sims3"

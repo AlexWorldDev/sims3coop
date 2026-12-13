@@ -10,7 +10,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .paths import RESOURCES, WORKSPACE as ROOT, worker_command
-from .recovery import disable_coop, install_probe, profile_for, report, set_windowed
+from .recovery import disable_coop, install_probe, profile_for, relocate_city, report, set_windowed
 
 
 def require_closed_game():
@@ -174,11 +174,12 @@ class Launcher:
         window.grab_set()
         box = ttk.Frame(window, padding=12)
         box.pack(fill="both", expand=True)
-        ttk.Label(box, text=f"Проверьте папку профиля\n{profile}\n\n"
-                  "1. Закройте игру и её официальный лаунчер. Отключите кооп. Проверьте меню и новый город без сохранения.\n"
-                  "2. Если сбой остался, закройте игру и попробуйте оконный режим. Разрешение в игре пока не меняйте.\n"
-                  "3. После сбоя обновите и скопируйте отчёт. Он никуда не отправляется автоматически.",
+        ttk.Label(box, text=f"Профиль · {profile}\n\n"
+                  "Если меню потемнело после передачи города, закройте игру и уберите из Saves только проблемную копию Coop_… .sims3. "
+                  "Её можно вернуть из Sims3Coop-Hidden. Если сбой остался, проверьте запуск без коопа и скопируйте отчёт.",
                   wraplength=660).pack(anchor="w")
+        cities = ttk.Frame(box)
+        cities.pack(fill="x", pady=(8, 0))
         actions = ttk.Frame(box)
         actions.pack(fill="x", pady=8)
         from tkinter.scrolledtext import ScrolledText
@@ -211,6 +212,26 @@ class Launcher:
             self.root.clipboard_clear()
             self.root.clipboard_append(text.get("1.0", "end-1c"))
             status.set("Отчёт скопирован. Перед отправкой просмотрите текст.")
+
+        def move_city(restore):
+            if self.closing or self.quick.active or any(job.poll() is None for job in self.jobs.values()):
+                raise ValueError("Сначала нажмите «Остановить всё» и дождитесь завершения.")
+            start = profile / ("Sims3Coop-Hidden" if restore else "Saves")
+            if not start.is_dir():
+                raise ValueError("Папка пока не создана. " + str(start))
+            choice = filedialog.askdirectory(parent=window, title="Выберите одну папку Coop_… .sims3", initialdir=start)
+            if not choice:
+                return
+            destination = "Saves" if restore else "Sims3Coop-Hidden"
+            if messagebox.askokcancel("Перемещение города", f"Перенести {Path(choice).name} в {destination}?", parent=window):
+                require_closed_game()
+                target = relocate_city(saves, choice, restore=restore)
+                self.quick.refresh()
+                status.set("Город перемещён в " + str(target))
+                self.messages.put(status.get())
+
+        for label, restore in (("Убрать копию из Saves", False), ("Вернуть копию в Saves", True)):
+            ttk.Button(cities, text=label, command=lambda r=restore: self.safely(lambda: move_city(r))).pack(side="left", padx=3)
 
         for label, fn in (
             ("Отключить кооп", lambda: apply_change(disable_coop,

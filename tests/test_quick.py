@@ -118,6 +118,63 @@ class QuickTests(unittest.IsolatedAsyncioTestCase):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    async def test_laptop_provides_city_and_receives_future_saves_outside_profile(self):
+        host = prepare(self.game, self.other, self.root / "h", self.logs.append, lambda: None,
+                       kit=self.kit, guest_city=True)
+        guest = prepare(self.game, self.saves, self.root / "g", self.logs.append, lambda: None,
+                        self.save, self.kit, guest_city=True)
+        self.assertEqual((host["player"], guest["player"]), ("one", "two"))
+        self.assertNotIn("server", guest)
+        self.assertNotIn("invite", host)
+        before = tree_hash(self.saves)
+        room = Room(host, "127.0.0.1", self.logs.append, 0, 0, closed=lambda: None)
+        await room.start()
+        self.addAsyncCleanup(room.close)
+        self.assertFalse(room.ready.is_set())
+        link = await join(guest, room.ip, room.code, self.logs.append, lambda: None, room.port, room.game_port)
+        self.addAsyncCleanup(link.close)
+        await asyncio.wait_for(room.ready.wait(), 3)
+        self.assertEqual(tree_hash(host["save"]), self.original)
+        self.assertEqual(tree_hash(guest["save"]), self.original)
+        self.assertEqual(json.loads(Path(guest["invite"]).read_text()), host["guest"])
+        self.assertEqual(host["server"]["manifest"]["save_sha256"], self.original)
+        self.assertFalse((self.root / "g/room/server.json").exists())
+        task = asyncio.create_task(follow(link, self.saves, self.logs.append))
+        try:
+            cid = "abcd12340000eeee"
+            new = self.other / f"Coop_{cid}.sims3"
+            new.mkdir()
+            (new / "Town.nhd").write_bytes(b"new desktop world")
+            (new / "Meta.data").write_bytes(b"new desktop metadata")
+            path = self.root / "checkpoint.zip"
+            metadata = {"id": cid, "epoch": "session", "revision": 8}
+            info = make_archive(new, path, metadata)
+            store = room.server.store
+            store.begin(cid, info["size"], info["sha256"], metadata)
+            store.chunk(cid, 0, path.read_bytes())
+            store.commit(cid)
+            backup = Path(guest["backups"]) / new.name
+            async with asyncio.timeout(10):
+                while not backup.exists():
+                    if task.done():
+                        task.result()
+                    await asyncio.sleep(.05)
+            self.assertEqual(tree_hash(backup), tree_hash(new))
+            self.assertFalse((self.saves / new.name).exists())
+            self.assertEqual(tree_hash(self.saves), before)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_different_directions_fail_before_download(self):
+        room = await self.open_room()
+        self.guest["guest_city"] = True
+        with self.assertRaisesRegex(ValueError, "Город гостя"):
+            await join(self.guest, room.ip, room.code, self.logs.append, lambda: None, room.port, room.game_port)
+        self.assertFalse(room.claimed)
+        self.assertEqual(cities(self.other), [])
+        self.assertFalse((self.root / "g/guest.json").exists())
+
     async def test_wrong_code_and_content_cannot_fetch_invite_or_city(self):
         room = await self.open_room()
         wrong = f"{(int(room.code) + 1) % 100000000:08d}"
