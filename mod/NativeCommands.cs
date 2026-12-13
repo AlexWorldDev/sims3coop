@@ -62,7 +62,9 @@ namespace Sims3Coop
             sNativeLast = DateTime.UtcNow;
             // A new RPC supersedes an unfinished scan after cancellation.
             StopCatalog();
-            if (fields[3] == "catalog_sliced" && sNativeRole == "host" && ExportFrame != null &&
+            // Read-only diagnostics can still inspect the stock queue after
+            // disconnect, just like catalog_bulk. Role changes cancel the scan.
+            if (fields[3] == "catalog_sliced" && (sNativeRole == "host" || sNativeRole == "off") && ExportFrame != null &&
                 Household.ActiveHousehold != null)
             {
                 sNativeReply = null;

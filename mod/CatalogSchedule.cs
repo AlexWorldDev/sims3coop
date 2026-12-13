@@ -27,8 +27,8 @@ namespace Sims3Coop
             sNativeLast = DateTime.UtcNow;
             try
             {
-                if (Household.ActiveHousehold == null || sNativeRole != "host")
-                    throw new InvalidOperationException("Host household no longer active");
+                if (Household.ActiveHousehold == null || (sNativeRole != "host" && sNativeRole != "off"))
+                    throw new InvalidOperationException("Household no longer available for catalog capture");
                 int batches = 0;
                 bool done = false;
                 try

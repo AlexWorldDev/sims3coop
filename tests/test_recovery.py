@@ -14,7 +14,9 @@ class RecoveryTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name) / "Игра"
+        # Windows runners may expose TEMP under an 8.3 alias. Compare and
+        # inject rename failures on the same canonical paths as profile_for.
+        self.root = Path(temp.name).resolve() / "Игра"
         self.saves = self.root / "Saves"
         self.saves.mkdir(parents=True)
         self.packages = self.root / "Mods/Packages"

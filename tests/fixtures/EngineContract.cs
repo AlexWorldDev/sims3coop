@@ -668,6 +668,10 @@ internal static class SyntheticGame
         foreach(string row in bulk.Split('\n')) if(row.StartsWith("O\t")) rows++;
         if(rows!=13002)
             throw new Exception("Incomplete object stream after sliced capture");
+        StartupRpc("role", "off", 26);
+        if(StartupRpc("catalog_sliced", "", 28)!="4")
+            throw new Exception("Post-disconnect diagnostic catalog unavailable");
+        StartupRpc("role", "host", 30);
         if(StartupRpc("save", "metadata", 14)!="Coop_metadata.sims3" || Sims3.UI.Responder.Instance.OptionsModel.Saves!=1)
             throw new Exception("Checkpoint bypassed the complete game save API");
         Sims3.UI.Responder.Instance.OptionsModel.Succeeds=false;
@@ -701,6 +705,7 @@ internal static class SyntheticGame
         Buffer.BlockCopy(BitConverter.GetBytes(seq),0,mailbox,16448,4);
         Buffer.BlockCopy(BitConverter.GetBytes(data.Length),0,mailbox,16452,4);
         Buffer.BlockCopy(data,0,mailbox,16456,data.Length);
+        int previousFrame=operation=="catalog_sliced" ? BitConverter.ToInt32(Sims3Coop.Coop.ExportFrame,40) : 0;
         Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
         string state=System.Text.Encoding.UTF8.GetString(mailbox,72,BitConverter.ToInt32(mailbox,68));
         string[] fields=state.Split('|');
@@ -709,7 +714,7 @@ internal static class SyntheticGame
             int pumps=1;
             while(fields.Length==8 && pumps<150)
             {
-                if(BitConverter.ToInt32(Sims3Coop.Coop.ExportFrame,40)!=0)
+                if(BitConverter.ToInt32(Sims3Coop.Coop.ExportFrame,40)!=previousFrame)
                     throw new Exception("Partial world published");
                 Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
                 pumps++;
