@@ -170,6 +170,8 @@ namespace Sims3Coop
             Dictionary<string, Placement> placements = ParsePlacements(lines);
             Dictionary<string, List<Sims3.UI.Hud.IInteractionInstance>> queues = ParseHudQueues(lines);
             long visualFloor = -1, visualHead = -1;
+            string[] clock = null;
+            long delta = 0;
             Dictionary<string, bool> objects = new Dictionary<string, bool>();
             Dictionary<string, bool> identities = new Dictionary<string, bool>();
             // Validate identities, numbers and available bindings before touching live state.
@@ -177,6 +179,14 @@ namespace Sims3Coop
             {
                 if (line.Length == 0) continue;
                 string[] f = line.Split('\t');
+                if (f[0] == "T")
+                {
+                    if (clock != null || f.Length != 5) throw new InvalidOperationException("Invalid mirror clock");
+                    clock = f;
+                    delta = long.Parse(clock[3], Inv) - SimClock.CurrentTicks;
+                    if (delta < -75) throw new InvalidOperationException("Guest clock is ahead; checkpoint reload required to avoid rewinding alarms");
+                    continue;
+                }
                 if (f[0] == "W")
                 {
                     if (f.Length != 3 || visualFloor != -1) throw new InvalidOperationException("Invalid presentation window");
@@ -204,6 +214,7 @@ namespace Sims3Coop
                 }
                 else if (f[0] != "T" && f[0] != "H" && f[0] != "Q" && f[0] != "P" && f[0] != "V" && f[0] != "B" && f[0] != "I" && f[0] != "A") throw new InvalidOperationException("Unsupported mirror record");
             }
+            if (clock == null) throw new InvalidOperationException("Missing mirror clock");
             if (visualFloor < 0) throw new InvalidOperationException("Missing presentation window");
             sApplyDepth++;
             try
@@ -277,16 +288,9 @@ namespace Sims3Coop
                 if (!sObjectDelta)
                     foreach (string id in MirrorManaged.Keys) if (!objects.ContainsKey(id)) removed.Add(id);
                 foreach (string id in removed) { GameObject obj = NativeTarget(id); obj.Destroy(); NativeObjects.Remove(id); NativeIds.Remove(obj); MirrorManaged.Remove(id); }
-                foreach (string line in lines)
-                {
-                    if (!line.StartsWith("T\t")) continue;
-                    string[] clock = line.Split('\t');
-                    long delta = long.Parse(clock[3], Inv) - SimClock.CurrentTicks;
-                    if (delta < -75) throw new InvalidOperationException("Guest clock is ahead; checkpoint reload required to avoid rewinding alarms");
-                    if (delta > 0) SimClock.StartTime = new DateAndTime(SimClock.StartTime.Ticks + delta);
-                    int speed = int.Parse(clock[4], Inv);
-                    Sims3.Gameplay.Gameflow.SetGameSpeed(speed == 0 ? Sims3.SimIFace.Gameflow.GameSpeed.Pause : speed == 1 ? Sims3.SimIFace.Gameflow.GameSpeed.Normal : speed == 2 ? Sims3.SimIFace.Gameflow.GameSpeed.Double : Sims3.SimIFace.Gameflow.GameSpeed.Triple, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates);
-                }
+                if (delta > 0) SimClock.StartTime = new DateAndTime(SimClock.StartTime.Ticks + delta);
+                int speed = int.Parse(clock[4], Inv);
+                Sims3.Gameplay.Gameflow.SetGameSpeed(speed == 0 ? Sims3.SimIFace.Gameflow.GameSpeed.Pause : speed == 1 ? Sims3.SimIFace.Gameflow.GameSpeed.Normal : speed == 2 ? Sims3.SimIFace.Gameflow.GameSpeed.Double : Sims3.SimIFace.Gameflow.GameSpeed.Triple, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates);
                 PublishHudQueues(queues);
                 sMirrorRevision = sPendingRevision;
                 sMirrorBuffer = null;

@@ -347,7 +347,7 @@ namespace Sims3.Gameplay
         public static Sims3.SimIFace.Gameflow.GameSpeed CurrentGameSpeed;
         public static void SetGameSpeed(Sims3.SimIFace.Gameflow.GameSpeed speed, SetGameSpeedContext context) { CurrentGameSpeed = speed; }
     }
-    public static class GameStates { public static bool HasTravelData; public static string MovingWorldName; }
+    public static class GameStates { public static bool HasTravelData; public static string MovingWorldName, LoadFileName; }
     public static class Queries
     {
         public static List<Sims3.Gameplay.Abstracts.GameObject> All = new List<Sims3.Gameplay.Abstracts.GameObject>();
@@ -627,7 +627,10 @@ internal static class SyntheticGame
         Sims3.SimIFace.World.Startup();
         if(!Object.ReferenceEquals(sacs,Sims3.SimIFace.SacsProxy.Current) || !Object.ReferenceEquals(animation,Sims3.SimIFace.Animation.Current))
             throw new Exception("Bootstrap replaced native interfaces before household selection");
+        Sims3.Gameplay.GameStates.LoadFileName=@"D:\Saves\Coop_abcdef0123.sims3:Sunset.nhd";
+        Sims3.Gameplay.Gameflow.CurrentGameSpeed=Sims3.SimIFace.Gameflow.GameSpeed.Normal;
         Sims3.SimIFace.World.Loaded();
+        Sims3.Gameplay.GameStates.LoadFileName=null;
         if(Sims3.UI.UIManager.TaskCount!=0) throw new Exception("Bridge blocks the household activation UI");
         Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
         if(Sims3.UI.UIManager.TaskCount!=0) throw new Exception("Recurring bridge blocks the household activation UI");
@@ -643,9 +646,17 @@ internal static class SyntheticGame
             throw new Exception("Gameplay RPC ran during household selection");
         if(!Object.ReferenceEquals(sacs,Sims3.SimIFace.SacsProxy.Current) || !Object.ReferenceEquals(animation,Sims3.SimIFace.Animation.Current))
             throw new Exception("Diagnostic request installed early animation proxies");
+        if(Sims3.Gameplay.Gameflow.CurrentGameSpeed!=Sims3.SimIFace.Gameflow.GameSpeed.Normal)
+            throw new Exception("Startup paused before household selection");
         Sims3.Gameplay.CAS.Household.ActiveHousehold=new Sims3.Gameplay.CAS.Household { HouseholdId=101,Name="Startup" };
+        Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
+        if(Sims3.Gameplay.Gameflow.CurrentGameSpeed!=Sims3.SimIFace.Gameflow.GameSpeed.Pause)
+            throw new Exception("Missing automatic pause after selection");
+        Sims3.Gameplay.Gameflow.CurrentGameSpeed=Sims3.SimIFace.Gameflow.GameSpeed.Normal;
         if(!StartupRpc("info", "", 10).Contains("animation_mirror=boundary-stream"))
             throw new Exception("Presentation adapters did not install after household selection");
+        if(Sims3.Gameplay.Gameflow.CurrentGameSpeed!=Sims3.SimIFace.Gameflow.GameSpeed.Pause)
+            throw new Exception("PlayFlow resumed during the startup guard");
         if(Sims3Coop.Coop.ExportFrame!=null || Sims3Coop.Coop.ImportFrame!=null)
             throw new Exception("Ordinary diagnostics allocated large buffers");
         if(!StartupRpc("info","frames",20).Contains("frames=ready"))
@@ -659,6 +670,11 @@ internal static class SyntheticGame
         if(Object.ReferenceEquals(sacs,Sims3.SimIFace.SacsProxy.Current) || Object.ReferenceEquals(animation,Sims3.SimIFace.Animation.Current))
             throw new Exception("Expected both presentation adapters to be installed");
         StartupRpc("role", "host", 12);
+        StartupRpc("speed", "1", 32);
+        Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
+        if(Sims3.Gameplay.Gameflow.CurrentGameSpeed!=Sims3.SimIFace.Gameflow.GameSpeed.Normal)
+            throw new Exception("Startup pause interfered with host controls");
+        StartupRpc("speed", "0", 34);
         for(int i=0;i<13002;i++)
             Sims3.Gameplay.Queries.All.Add(new Sims3.Gameplay.Abstracts.GameObject {
                 ObjectId=new Sims3.SimIFace.ObjectGuid((ulong)(50000+i)) });
@@ -683,8 +699,14 @@ internal static class SyntheticGame
            Sims3Coop.Coop.ExportFrame!=null || Sims3Coop.Coop.ImportFrame!=null)
             throw new Exception("World quit left a live IPC endpoint");
         // A pending task from an earlier generation must not spawn a second pump.
+        Sims3.Gameplay.GameStates.LoadFileName="Coop_0123456789abcdef_2.sims3";
+        Sims3.Gameplay.Gameflow.CurrentGameSpeed=Sims3.SimIFace.Gameflow.GameSpeed.Normal;
         Sims3.SimIFace.World.Loaded();
+        if(Sims3.Gameplay.Gameflow.CurrentGameSpeed!=Sims3.SimIFace.Gameflow.GameSpeed.Pause)
+            throw new Exception("Existing active household was not paused at load");
         Sims3.SimIFace.World.Quit();
+        Sims3.Gameplay.GameStates.LoadFileName="Coop_my_family.sims3";
+        Sims3.Gameplay.Gameflow.CurrentGameSpeed=Sims3.SimIFace.Gameflow.GameSpeed.Normal;
         Sims3.SimIFace.World.Loaded();
         if(Sims3.SimIFace.Simulator.Tasks.Count!=2) throw new Exception("Lifecycle fixture did not retain the old task");
         Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
@@ -693,6 +715,8 @@ internal static class SyntheticGame
         Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
         if(BitConverter.ToInt32(Sims3Coop.Coop.Mailbox,40)!=1 || Sims3.SimIFace.Simulator.Tasks.Count!=1)
             throw new Exception("New world did not restart exactly one pump");
+        if(Sims3.Gameplay.Gameflow.CurrentGameSpeed!=Sims3.SimIFace.Gameflow.GameSpeed.Normal)
+            throw new Exception("Ordinary save was paused");
         Console.WriteLine("STARTUP:ok");
     }
 

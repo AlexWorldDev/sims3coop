@@ -303,6 +303,7 @@ def main(argv=None):
                         if args.command == "authority-join":
                             from .presentation import NativeGuest
                             mirror = NativeGuest(memory)
+                            await mirror.rpc.call("guest_pause")
                             client = await AuthoritativeClient.open(args.host, args.port, invite, mirror.rpc.household)
                             try:
                                 await run_native_guest(client, mirror)

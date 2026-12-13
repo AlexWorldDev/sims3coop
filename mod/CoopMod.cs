@@ -60,6 +60,7 @@ namespace Sims3Coop
             sTick = sOutSeq = sInSeq = sMissing = 0;
             sLastCommand = DateTime.MinValue;
             sGeneration++;
+            PrepareJoinPause();
             Schedule(sGeneration);
         }
 
@@ -104,6 +105,7 @@ namespace Sims3Coop
                         BulkInt(ImportFrame, 56, sTick);
                     }
                     Household own = Household.ActiveHousehold;
+                    PauseOnActivation(own);
                     ApplyIncoming(own);
                     if (sCatalogScan != null) AdvanceCatalog();
                     if (own == null) { Release(); Publish(Capture(null)); return; }

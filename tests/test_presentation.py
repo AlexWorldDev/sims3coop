@@ -1,11 +1,28 @@
 import copy
 import unittest
+from unittest.mock import AsyncMock, Mock
 
-from sims3coop.presentation import baseline_bindings, baseline_world_bindings, encode_frame
+from sims3coop.presentation import NativeGuest, baseline_bindings, baseline_world_bindings, encode_frame
 from sims3coop.native import NativeHost, parse_capture
 from sims3coop.protocol import ProtocolError
 from sims3coop.reference_engine import ReferenceEngine
 from sims3coop.world import validate_world
+
+
+class StartupClockTests(unittest.IsolatedAsyncioTestCase):
+    async def test_clock_ahead_rejected_before_object_binding_or_guest_role(self):
+        guest = NativeGuest.__new__(NativeGuest)
+        guest.rpc = Mock()
+        guest.rpc.call = AsyncMock(side_effect=["input_gate=installed\tanimation_mirror=boundary-stream\tcontainers=inventory-slot", "\t0"])
+        world = ReferenceEngine().capture()
+        world["presentation"] = []
+        local = copy.deepcopy(world)
+        local["clock"]["ticks"] += 76
+        guest.backend = Mock(capture=AsyncMock(return_value=local))
+        with self.assertRaisesRegex(ProtocolError, "76"):
+            await guest.initialize(world)
+        self.assertEqual([c.args[0] for c in guest.rpc.call.await_args_list], ["info", "mirror_status"])
+        guest.rpc.memory.write_bulk.assert_not_called()
 
 
 class PresentationTests(unittest.TestCase):

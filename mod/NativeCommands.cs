@@ -189,7 +189,7 @@ namespace Sims3Coop
             if (op == "ack_speed") { if (sSpeedVote == int.Parse(p[0], Inv)) sSpeedVote = -1; return "acked"; }
             if (op == "poll_input") { if (sNativeRole != "guest") throw new InvalidOperationException("Guest role required"); return PollGuestInput(); }
             if (op == "ack_input") { AckGuestInput(long.Parse(p[0], Inv)); return "acked"; }
-            if (op == "guest_pause") { sApplyDepth++; try { Sims3.Gameplay.Gameflow.SetGameSpeed(Sims3.SimIFace.Gameflow.GameSpeed.Pause, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates); } finally { sApplyDepth--; } return "paused"; }
+            if (op == "guest_pause") { PauseLocalClock(); return "paused"; }
             if (op == "catalog") { sNativeCapture = NativeCapture(); return sNativeCapture.Length.ToString(Inv); }
             if (op == "catalog_bulk") return PublishBulk(NativeCapture());
             if (op == "page")

@@ -187,6 +187,10 @@ class NativeGuest:
         self.native_revision = int(status[1])
         if not previous_epoch:
             local = await self.backend.capture()
+            ahead = local["clock"]["ticks"] - world["clock"]["ticks"]
+            if ahead > 75:
+                raise ProtocolError(f"Гость опережает хоста на {ahead} игровых тиков. "
+                                    "Перезагрузите общую копию на обоих ПК без сохранения и оставьте игру на паузе.")
             bindings = baseline_world_bindings(world, local)
             if getattr(self.rpc.memory, "supports_bulk", False) and "binding=bulk-v1" in info:
                 table = "".join(f"{host_id}\t{local_id}\n" for host_id, local_id in bindings.items())
