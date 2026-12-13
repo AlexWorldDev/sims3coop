@@ -99,8 +99,12 @@ class AuthoritativeServer:
                 body = await receive_message(channel)
                 kind = body.get("type")
                 if kind == "host_world":
-                    if time.monotonic() - last_host_frame < 0.075:
-                        raise ProtocolError("host snapshot rate too high")
+                    # TCP can deliver multiple frames together after a stall.
+                    # Pace this reader without dropping the host or blocking
+                    # other clients. Epoch and tick validation still applies.
+                    remaining = last_host_frame + .075 - time.monotonic()
+                    if remaining > 0:
+                        await asyncio.sleep(remaining)
                     self.authority.publish(player, body["world"], body["capabilities"])
                     receipt_only = body.get("host_receipt") is True
                     last_host_frame = time.monotonic()

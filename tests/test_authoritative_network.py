@@ -46,6 +46,31 @@ class NetworkRoom(unittest.IsolatedAsyncioTestCase):
 
 
 class HostIdleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_host_frames_delivered_together_remain_connected_and_ordered(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = {"game_version": "1.67.2.024037", "save_sha256": "0"*64, "content_sha256": "1"*64}
+            config, one, _ = create_session(manifest, root / "invites")
+            server = AuthoritativeServer(config, root / "server")
+            listener = await asyncio.start_server(server.handle, "127.0.0.1", 0)
+            port = listener.sockets[0].getsockname()[1]
+            host = await AuthoritativeClient.open("127.0.0.1", port, one, "101")
+            engine = ReferenceEngine()
+            try:
+                for _ in range(5):
+                    engine.step()
+                    await host.send({"type": "host_world", "world": engine.capture(),
+                                     "capabilities": engine.capabilities})
+                current = await host.wait_world(lambda v: v["revision"] == 5, timeout=6)
+                self.assertEqual(current["world"]["tick"], 5)
+                await host.applied(current)
+                await host.wait_world(lambda v: v["status"] == "ready", timeout=5)
+            finally:
+                await host.close()
+                listener.close()
+                await server.close()
+                await listener.wait_closed()
+
     async def test_native_host_parks_without_guest_and_sends_fresh_world_on_join(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

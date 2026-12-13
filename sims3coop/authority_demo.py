@@ -55,10 +55,10 @@ async def demo():
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            if host:
-                await host.close()
-            if guest:
-                await guest.close()
             listener.close()
-            await listener.wait_closed()
-            await server.close()
+            try:
+                await asyncio.gather(*(client.close() for client in (host, guest) if client),
+                                     return_exceptions=True)
+            finally:
+                await server.close()
+                await listener.wait_closed()
