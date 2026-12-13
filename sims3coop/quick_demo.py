@@ -25,7 +25,7 @@ async def demo(game):
         await room.start()
         link = task = None
         try:
-            ip = await discover(room.port, ["127.0.0.1"])
+            ip = await discover(room.discovery_port, ["127.0.0.1"])
             link = await join(guest, ip, room.code, print, lambda: None, room.port, room.game_port)
             if tree_hash(source) != tree_hash(guest["save"]) or tree_hash(source) != tree_hash(host["save"]):
                 raise ValueError("City mismatch in quick setup")

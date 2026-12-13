@@ -70,6 +70,7 @@ class Room:
     def __init__(self, data, ip, report, game_port=GAME_PORT, port=PORT):
         self.data, self.ip, self.report = data, address(ip), report
         self.game_port, self.port = game_port, port
+        self.discovery_port = port
         self.code = f"{secrets.randbelow(10**8):08d}"
         self.claimed = self.busy = False
         self.attempts = 0
@@ -86,8 +87,11 @@ class Room:
             self.transfer = await asyncio.start_server(self.accept, self.ip, self.port)
             self.port = self.transfer.sockets[0].getsockname()[1]
             try:
+                # Port 0 is used by isolated tests: let Windows allocate each
+                # transport separately, as a free TCP port can be busy on UDP.
                 self.beacon, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-                    Beacon, local_addr=("0.0.0.0", self.port))
+                    Beacon, local_addr=("0.0.0.0", self.discovery_port))
+                self.discovery_port = self.beacon.get_extra_info("sockname")[1]
             except OSError:
                 self.report("Автопоиск недоступен. Гость может указать IP хоста вручную.")
             self.expiry = asyncio.get_running_loop().call_later(1800, self.expire)

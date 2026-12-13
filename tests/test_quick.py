@@ -82,7 +82,7 @@ class QuickTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_tcp_discovery_pair_and_auto_checkpoint(self):
         room = await self.open_room()
-        self.assertEqual(await discover(room.port, ["127.0.0.1"]), "127.0.0.1")
+        self.assertEqual(await discover(room.discovery_port, ["127.0.0.1"]), "127.0.0.1")
         link = await join(self.guest, room.ip, room.code, self.logs.append, lambda: None, room.port, room.game_port)
         self.addAsyncCleanup(link.close)
         self.assertEqual(tree_hash(self.guest["save"]), self.original)
@@ -131,6 +131,26 @@ class QuickTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.root / "g/guest.json").exists())
         self.assertEqual(cities(self.other), [])
         self.assertFalse(room.claimed)
+
+    async def test_discovery_retries_udp_reset_and_offers_manual_ip(self):
+        room = await self.open_room()
+        loop = asyncio.get_running_loop()
+        receive = loop.sock_recvfrom
+        calls = 0
+        async def reset_once(*args):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise ConnectionResetError(10054, "UDP reset")
+            return await receive(*args)
+        with patch.object(loop, "sock_recvfrom", reset_once):
+            self.assertEqual(await discover(room.discovery_port, ["127.0.0.1"]), "127.0.0.1")
+        with patch.object(loop, "sock_recvfrom", side_effect=ConnectionResetError(10054, "reset")):
+            with self.assertRaisesRegex(ValueError, "IP"):
+                await discover(room.discovery_port, ["127.0.0.1"])
+        link = await join(self.guest, room.ip, room.code, self.logs.append, lambda: None, room.port, room.game_port)
+        await link.close()
+        self.assertEqual(tree_hash(self.guest["save"]), self.original)
 
     async def test_guest_started_game_before_install_cannot_overwrite_or_reuse_code(self):
         room = await self.open_room()

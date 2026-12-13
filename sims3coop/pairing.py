@@ -67,6 +67,10 @@ async def discover(port=PORT, targets=None):
             except TimeoutError:
                 if hosts:
                     break
+            except OSError:
+                # Windows can report ICMP port-unreachable on the next UDP
+                # receive. A different interface or a later inquiry may work.
+                await asyncio.sleep(.2)
     if len(hosts) != 1:
         raise ValueError("Найдено комнат: %d. Впишите IP с экрана хоста и повторите." % len(hosts))
     return hosts.pop()
