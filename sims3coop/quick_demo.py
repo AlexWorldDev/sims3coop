@@ -37,6 +37,8 @@ async def demo(game):
         (source / "Town.nhd").write_bytes(b"initial")
         saves = root / "Гость/Saves"
         saves.parent.mkdir()
+        # A real profile retains Options.ini even after all mods are removed.
+        (saves.parent / "Options.ini").write_bytes(b"fullscreen = 0\r\n")
         sample = source.parent.parent / "DCCache/Demo.dbc"
         sample.parent.mkdir()
         sample.write_bytes(b"demo-content")
