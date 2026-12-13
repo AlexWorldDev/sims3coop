@@ -151,6 +151,8 @@ def parser():
     demo = sub.add_parser("demo", help="Exercise two synthetic households over real TCP; no game")
     demo.add_argument("--seconds", type=float, default=3)
     sub.add_parser("authority-demo", help="Test interactions/objects/time/save over v2 using a synthetic engine")
+    quick_demo = sub.add_parser("quick-demo", help="Verify pairing and city transfer in two temporary profiles")
+    quick_demo.add_argument("--game-bin", required=True)
     new2 = sub.add_parser("create-authority", help="Create v2 server config plus separate private host/guest invitations")
     manifest_args(new2)
     new2.add_argument("--allow-shared", action="store_true", help="Allow both players to control members of the same household")
@@ -233,6 +235,9 @@ def main(argv=None):
         elif args.command == "authority-demo":
             from .authority_demo import demo
             asyncio.run(demo())
+        elif args.command == "quick-demo":
+            from .quick_demo import demo
+            asyncio.run(demo(Path(args.game_bin)))
         elif args.command == "diagnose":
             from .recovery import report
             print(report(args.saves, args.game_bin))

@@ -49,7 +49,7 @@ class Launcher:
 
     def __init__(self, root):
         self.root, self.jobs, self.messages = root, {}, queue.Queue()
-        root.title("Sims 3 Co-op — разработка 0.5")
+        root.title("Sims 3 Co-op · Быстрый старт")
         root.geometry("960x" + str(min(850, max(620, root.winfo_screenheight() - 95))))
         root.minsize(830, 620)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -59,9 +59,15 @@ class Launcher:
         heading.pack(fill="x")
         ttk.Button(heading, text="Сбой игры", command=self.troubleshoot).pack(side="right")
         ttk.Label(heading, text="The Sims 3 · Вместе в одном городе", font=("Segoe UI", 18, "bold")).pack(side="left")
-        ttk.Label(box, text="Экспериментальная версия. Используйте копию сохранения. Совместное прохождение на двух ПК ещё не проверено.",
-                  wraplength=850).pack(anchor="w", pady=(6, 14))
-        form = ttk.Frame(box)
+        ttk.Label(box, text="Экспериментальная сборка · Закройте игру перед настройкой. Оставьте лаунчер открытым до конца игры.",
+                  wraplength=850).pack(anchor="w", pady=(4, 8))
+        self.tabs = ttk.Notebook(box)
+        self.tabs.pack(fill="x")
+        quick = ttk.Frame(self.tabs, padding=10)
+        self.manual = ttk.Frame(self.tabs, padding=6)
+        self.tabs.add(quick, text="  Быстрый старт  ")
+        self.tabs.add(self.manual, text="  Ручная настройка  ")
+        form = ttk.Frame(self.manual)
         form.pack(fill="x")
         form.columnconfigure(1, weight=1)
         self.values = {}
@@ -78,8 +84,8 @@ class Launcher:
         ]
         for row, (key, label, initial, picker) in enumerate(rows):
             value = self.values[key] = tk.StringVar(value=initial)
-            ttk.Label(form, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=4)
-            ttk.Entry(form, textvariable=value).grid(row=row, column=1, sticky="ew", pady=4)
+            ttk.Label(form, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=2)
+            ttk.Entry(form, textvariable=value).grid(row=row, column=1, sticky="ew", pady=2)
             if picker:
                 ttk.Button(form, text="Обзор", command=lambda k=key, p=picker: self.pick(k, p)).grid(row=row, column=2, padx=(8, 0))
         self.player = tk.StringVar(value="one")
@@ -92,26 +98,40 @@ class Launcher:
         self.allow_shared = tk.BooleanVar(value=True)
         ttk.Checkbutton(options, text="Разрешить общую семью при создании комнаты",
                         variable=self.allow_shared).pack(side="left", padx=12)
-        actions = ttk.Frame(box)
-        actions.pack(fill="x", pady=(14, 6))
+        actions = ttk.Frame(self.manual)
+        actions.pack(fill="x", pady=(6, 4))
         setup = [("Установить комплект", self.install_kit)] if (RESOURCES / "kit/hashes.json").exists() else [("Собрать оба пакета", self.build_engine)]
         for label, callback in setup + [("Опись контента", self.make_inventory), ("Приглашения", self.create),
                                         ("Сверить комнату", self.verify), ("Демо без игры", self.demo)]:
             ttk.Button(actions, text=label, command=callback).pack(side="left", padx=(0, 8))
+        manual_net = ttk.Frame(self.manual)
+        manual_net.pack(fill="x")
+        for label, callback in (("Запустить сервер", self.server), ("Проверить связь", self.probe)):
+            ttk.Button(manual_net, text=label, command=callback).pack(side="left", padx=(0, 8))
         controls = ttk.Frame(box)
         controls.pack(fill="x", pady=6)
         self.save_label = tk.StringVar(value="Сохранить город")
-        for label, callback in (("Запустить сервер", self.server), ("Проверить связь", self.probe), ("Подключить игру", self.join),
+        for label, callback in (("Подключить игру", self.join),
                                 ("Остановить всё", self.stop), ("Инструкция", self.open_readme)):
             ttk.Button(controls, text=label, command=callback).pack(side="left", padx=(0, 8))
-        ttk.Button(controls, textvariable=self.save_label, command=self.checkpoint).pack(side="left")
-        ttk.Label(box, text="one — хост с host.json, two — гость с guest.json. Оба пакета нужны на двух ПК. Для связи используйте TCP 37464 в локальной сети или VPN.",
-                  wraplength=850).pack(anchor="w", pady=(8, 8))
-        self.status = tk.StringVar(value="Игра ещё не проверена. Начните с инструкции или сетевой демонстрации.")
+        self.save_button = ttk.Button(controls, textvariable=self.save_label, command=self.checkpoint)
+        self.save_button.pack(side="left")
+        from .quick_ui import QuickPanel
+        self.quick = QuickPanel(self, quick, require_closed_game)
+        self.tabs.bind("<<NotebookTabChanged>>", self.tab_changed)
+        self.status = tk.StringVar(value="Выберите роль и нажмите кнопку установки.")
         ttk.Label(box, textvariable=self.status, wraplength=850).pack(anchor="w", pady=(0, 8))
         self.log = tk.Text(box, height=13, bg="#16202a", fg="#e5edf5", font=("Consolas", 10), state="disabled", wrap="word")
         self.log.pack(fill="both", expand=True)
         root.after(100, self.poll)
+
+    def tab_changed(self, event=None):
+        if self.tabs.index("current") == 0:
+            self.quick.switch()
+            self.quick.refresh()
+        else:
+            self.save_button.state(["!disabled"])
+            self.role_changed()
 
     def pick(self, key, kind):
         path = filedialog.askdirectory() if kind == "folder" else filedialog.askopenfilename(filetypes=[("JSON", "*.json"), ("Все файлы", "*.*")])
@@ -176,7 +196,7 @@ class Launcher:
                 text.configure(state="disabled")
 
         def apply_change(action, question):
-            if self.closing or any(job.poll() is None for job in self.jobs.values()):
+            if self.closing or self.quick.active or any(job.poll() is None for job in self.jobs.values()):
                 raise ValueError("Сначала завершите операции лаунчера.")
             if not messagebox.askokcancel("Сбой игры", question + f"\n\n{profile}", parent=window):
                 return
@@ -211,6 +231,8 @@ class Launcher:
         running = {key for key, job in self.jobs.items() if job.poll() is None}
         if self.closing:
             raise ValueError("Лаунчер завершает работу")
+        if self.quick.active and name != "подключение":
+            raise ValueError("Сначала остановите быструю настройку.")
         if name in running:
             raise ValueError("Уже запущено: " + name)
         if "установка" in running or (name == "установка" and running):
@@ -294,6 +316,8 @@ class Launcher:
 
     def join(self):
         def connect():
+            if self.tabs.index("current") == 0 and not self.quick.ready:
+                raise ValueError("Сначала создайте комнату или войдите по коду.")
             pid = self.values["pid"].get().strip()
             if not pid:
                 listing = subprocess.check_output(["tasklist.exe", "/FO", "CSV", "/NH"],
@@ -328,6 +352,9 @@ class Launcher:
                 text = self.messages.get_nowait()
             except queue.Empty:
                 break
+            if isinstance(text, tuple):
+                self.quick.event(text)
+                continue
             self.log.configure(state="normal")
             self.log.insert("end", text + "\n")
             self.log.see("end")
@@ -336,6 +363,8 @@ class Launcher:
         self.root.after(100, self.poll)
 
     def stop(self):
+        self.quick.stop.set()
+        self.quick.ready = False
         for name, process in self.jobs.items():
             if process.poll() is None:
                 if process.stdin:
@@ -353,7 +382,7 @@ class Launcher:
 
     def finish_close(self):
         # Keep the one-file runtime available until its workers finish cleanup.
-        if any(job.poll() is None for job in self.jobs.values()):
+        if (self.quick.thread and self.quick.thread.is_alive()) or any(job.poll() is None for job in self.jobs.values()):
             self.root.after(150, self.finish_close)
         else:
             self.root.destroy()

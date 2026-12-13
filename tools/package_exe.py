@@ -34,6 +34,7 @@ def build():
     variant.add_argument("--recovery", action="store_true", help="Leave the original launcher in place")
     variant.add_argument("--startup", action="store_true", help="Separate startup compatibility test build")
     variant.add_argument("--sync", action="store_true", help="Separate catalog synchronization test build")
+    variant.add_argument("--easy", action="store_true", help="Separate one-click installer and room launcher")
     parser.add_argument("--runtime", default="9.0.17")
     parser.add_argument("--dotnet-home", type=Path, default=Path(os.environ["ProgramFiles"]) / "dotnet")
     args = parser.parse_args()
@@ -60,6 +61,11 @@ def build():
         (kit / "hashes.json").write_text(json.dumps(hashes, indent=2), encoding="utf-8")
         licenses = stage / "licenses"
         licenses.mkdir()
+        for package in ("spake2", "cryptography", "cffi", "pycparser"):
+            distribution = importlib.metadata.distribution(package)
+            for entry in distribution.files:
+                if entry.name.startswith("LICENSE") and ".dist-info" in str(entry) and entry.locate().is_file():
+                    shutil.copyfile(entry.locate(), licenses / (package + "-" + entry.name + ".txt"))
         py = Path(sys.base_prefix)
         pyi = importlib.metadata.distribution("pyinstaller")
         copying = next(p.locate() for p in pyi.files if p.name == "COPYING.txt" and ".dist-info" in str(p))
@@ -81,7 +87,8 @@ def build():
                         "--add-data", f"{ROOT / 'docs/first-session.md'};docs",
                         str(ROOT / "tools/portable.py")], check=True, cwd=ROOT)
         exe = stage / "Sims3Coop.exe"
-        target = out / ("Sims3Coop-Sync.exe" if args.sync else
+        target = out / ("Sims3Coop-Easy.exe" if args.easy else
+                        "Sims3Coop-Sync.exe" if args.sync else
                         "Sims3Coop-Startup.exe" if args.startup else
                         "Sims3Coop-Recovery.exe" if args.recovery else exe.name)
         exe.replace(target)

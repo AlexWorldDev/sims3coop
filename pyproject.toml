@@ -3,7 +3,7 @@ name = "sims3coop"
 version = "0.5.0.dev0"
 description = "Experimental two-household Sims 3 synchronization prototype"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["spake2==0.9", "cryptography>=44"]
 
 [project.scripts]
 sims3coop = "sims3coop.cli:main"

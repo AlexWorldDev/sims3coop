@@ -85,6 +85,7 @@ class PlayerSetupTests(unittest.TestCase):
     def test_close_waits_for_install_and_blocks_simultaneous_inventory(self):
         from unittest.mock import Mock
         ui = Launcher.__new__(Launcher)
+        ui.quick = Mock(active=False, thread=None)
         ui.root, ui.status = Mock(), Mock()
         process = Mock(stdin=None)
         process.poll.return_value = None
@@ -92,6 +93,7 @@ class PlayerSetupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "установкой"):
             ui.start("опись", ["inventory"])
         ui.close()
+        ui.quick.stop.set.assert_called_once()
         process.terminate.assert_not_called()
         ui.root.destroy.assert_not_called()
         process.poll.return_value = 0
@@ -126,6 +128,7 @@ class PlayerSetupTests(unittest.TestCase):
         import io
         from unittest.mock import Mock
         ui = Launcher.__new__(Launcher)
+        ui.quick = Mock(active=True, ready=True)
         ui.player = Mock()
         ui.player.get.return_value = ui.connected_role = "one"
         ui.status = Mock()
@@ -135,6 +138,8 @@ class PlayerSetupTests(unittest.TestCase):
         ui.checkpoint()
         self.assertEqual(process.stdin.getvalue(), "S")
         ui.stop()
+        self.assertFalse(ui.quick.ready)
+        ui.quick.stop.set.assert_called_once()
         self.assertTrue(process.stdin.closed)
         process.terminate.assert_not_called()
 
