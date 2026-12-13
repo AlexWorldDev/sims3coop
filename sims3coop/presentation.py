@@ -38,15 +38,9 @@ def baseline_world_bindings(host, local, tolerance=0.01):
     # Bind world objects first, then descend through already bound owners.
     depth_order = [o["id"] for o in host["objects"] if o["id"] not in hp] + order
     host_objects = {o["id"]: o for o in host["objects"]}
-    # 1.67 restores native IDs for saved objects but may re-create temporary
-    # props. Accept ambiguous twins by ID only with whole-catalog evidence:
-    # every ID, resource, class, lot, placement and pose must agree.
+    # 1.67 may regenerate persistent tokens on load. A changed lamp elsewhere
+    # must not invalidate an otherwise identical set of books in one inventory.
     local_objects = {o["id"]: o for o in local["objects"]}
-    same_catalog = (host_objects.keys() == local_objects.keys() and hp == lp and
-                    all(hid.startswith("o:") and hid[2:].isdigit() and obj.get("class") and
-                        all(obj.get(k) == local_objects[hid].get(k)
-                            for k in ("resource", "class", "lot", "position", "forward", "state"))
-                        for hid, obj in host_objects.items()))
     mapping = {s["id"]: s["id"] for s in host["sims"]}
     used = set()
     identities, by_resource, by_placement = {}, defaultdict(list), defaultdict(list)
@@ -60,11 +54,10 @@ def baseline_world_bindings(host, local, tolerance=0.01):
             by_placement[(obj["resource"], tuple(sorted(lp[obj["id"]].items())))].append(obj)
         else:
             by_resource[(obj["resource"], obj["lot"])].append(obj)
+    # Reserve all shared tokens first. A fallback encountered earlier in the
+    # traversal must never consume the sole valid partner of a later item.
     host_tokens = set()
-    for hid in depth_order:
-        if hid not in host_objects:
-            continue
-        obj = host_objects[hid]
+    for hid, obj in host_objects.items():
         token = obj.get("identity")
         if token:
             if token in host_tokens:
@@ -75,11 +68,22 @@ def baseline_world_bindings(host, local, tolerance=0.01):
             if candidate["id"] in used or candidate["resource"] != obj["resource"] or (obj.get("class") and candidate.get("class") and obj["class"] != candidate["class"]):
                 raise ProtocolError("persistent object identity conflicts with its resource/class")
             mapping[hid] = candidate["id"]; used.add(candidate["id"])
+
+    def group_key(item, placement):
+        location = tuple(sorted(placement.items())) if placement else tuple(item["position"])
+        return item["resource"], item.get("class"), item["lot"], location
+
+    def groups(objects, placements):
+        result = defaultdict(set)
+        for oid, item in objects.items():
+            result[group_key(item, placements.get(oid))].add(oid)
+        return result
+
+    host_groups, local_groups = groups(host_objects, hp), groups(local_objects, lp)
+    for hid in depth_order:
+        if hid not in host_objects or hid in mapping:
             continue
-        if same_catalog and hid not in used:
-            mapping[hid] = hid
-            used.add(hid)
-            continue
+        obj = host_objects[hid]
         placement = hp.get(hid)
         expected = None
         if placement:
@@ -88,15 +92,32 @@ def baseline_world_bindings(host, local, tolerance=0.01):
             if placement[key] not in mapping:
                 raise ProtocolError("baseline parent not bound")
             expected[key] = mapping[placement[key]]
+        if obj.get("class") and hid.startswith("o:") and hid[2:].isdigit():
+            group = host_groups[group_key(obj, placement)]
+            peers = local_groups.get(group_key(obj, expected))
+            if group == peers and all(
+                    oid.startswith("o:") and oid[2:].isdigit() and
+                    (mapping.get(oid) == oid if oid in mapping else oid not in used) and
+                    all(host_objects[oid].get(k) == local_objects[oid].get(k)
+                        for k in ("position", "forward", "state")) for oid in group):
+                for oid in group:
+                    mapping[oid] = oid
+                    used.add(oid)
+                continue
         pool = by_placement[(obj["resource"], tuple(sorted(expected.items())))] if placement else by_resource[(obj["resource"], obj["lot"])]
         candidates = [o for o in pool if o["id"] not in used and
                       (placement or math.dist(o["position"], obj["position"]) <= tolerance) and
                       (not obj.get("class") or not o.get("class") or obj["class"] == o["class"])]
         if len(candidates) != 1:
-            raise ProtocolError("baseline item absent or ambiguous within its owner; load a common checkpoint saved with object identities: " + hid)
+            raise ProtocolError(f"baseline item absent or ambiguous: {hid}, class={obj.get('class', '?')}, "
+                                f"resource={obj['resource']}, lot={obj['lot']}, placement={expected}, "
+                                f"matches={len(candidates)}, host={len(host_objects)}, guest={len(local_objects)}")
         mapping[hid] = candidates[0]["id"]; used.add(candidates[0]["id"])
     if len(used) != len(local["objects"]):
-        raise ProtocolError("baseline has unbound local objects")
+        extra = next(o for o in local["objects"] if o["id"] not in used)
+        raise ProtocolError(f"baseline has unbound local objects: {extra['id']}, class={extra.get('class', '?')}, "
+                            f"resource={extra['resource']}, lot={extra['lot']}, placement={lp.get(extra['id'])}, "
+                            f"host={len(host_objects)}, guest={len(local_objects)}")
     return {oid: mapping[oid] for oid in host_objects}
 
 

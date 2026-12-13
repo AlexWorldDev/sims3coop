@@ -18,6 +18,7 @@ class Authority:
         self.capabilities = set()
         self.speed_votes = {}
         self.checkpoint = None
+        self.parked = False
 
     def attach(self, player, household):
         if player not in ("one", "two") or player in self.peers:
@@ -68,6 +69,7 @@ class Authority:
             if self.checkpoint and self.checkpoint["stage"] not in ("complete", "failed"):
                 self.checkpoint = {**self.checkpoint, "stage": "failed", "error": "host world changed"}
         self.world = clean
+        self.parked = False
         self.capabilities = set(capabilities)
         self.revision += 1
         self.last_host = self.now()
@@ -85,6 +87,19 @@ class Authority:
 
     def available(self):
         return bool(self.world and self.host_online and self.now() - self.last_host <= 5)
+
+    def idle_host(self, player, epoch, revision):
+        if player != "one":
+            raise ProtocolError("only the host may confirm an idle world")
+        # A guest may have just arrived. Do not hide a world already sent.
+        if (len(self.peers) != 1 or not self.world or epoch != self.world["epoch"]
+                or revision != self.revision or self.world["clock"]["speed"] != 0
+                or self.speed_votes.get("one") != 0
+                or self.checkpoint and self.checkpoint["stage"] not in ("complete", "failed")):
+            return
+        self.parked = True
+        self.last_host = self.now()
+        self.acknowledge(player, epoch, revision)
 
     def mirrors_ready(self):
         return bool(self.peers) and all(p["ready"] and self.now() - p["last_ack"] <= 5 for p in self.peers.values())

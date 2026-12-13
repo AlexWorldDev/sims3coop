@@ -84,7 +84,7 @@ namespace Sims3Coop
             // from activating a newly selected household. The timed UI task is
             // non-blocking and must keep pumping while the simulation is paused.
             Simulator.AddObject(new Sims3.UI.OneShotFunctionTask(new Sims3.UI.Function(new Pump(generation).Run),
-                StopWatch.TickStyles.Seconds, 0.05f, false, false));
+                StopWatch.TickStyles.Seconds, sCatalogScan == null ? 0.05f : 0.001f, false, false));
         }
 
         private sealed class Pump
@@ -105,6 +105,7 @@ namespace Sims3Coop
                     }
                     Household own = Household.ActiveHousehold;
                     ApplyIncoming(own);
+                    if (sCatalogScan != null) AdvanceCatalog();
                     if (own == null) { Release(); Publish(Capture(null)); return; }
                     NativeWatchdog();
                     SuppressGuestMotives();

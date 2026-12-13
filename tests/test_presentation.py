@@ -76,6 +76,38 @@ class PresentationTests(unittest.TestCase):
         world["attachments"] = []
         self.assertEqual(len(catalog.decode_catalog(encode_frame(world))["objects"]), 2)
 
+    def test_native_twins_survive_unrelated_city_drift_and_owner_remap(self):
+        host = ReferenceEngine().capture()
+        books = ["o:686800000947489232", "o:686800000947489248"]
+        for i, obj in enumerate(host["objects"]):
+            obj.update(id=books[i], resource="book", lot="0", position=[0, 0, 0],
+                       state={"inventory": True}, identity=f"{i:032x}", **{"class": "Book"})
+        host["objects"].append({"id": "o:100", "resource": "shelf", "class": "Shelf",
+                                "state": {"IsOn": True}, "lot": "11", "position": [2, 0, 2]})
+        host["containers"] = [{"owner": "o:100", "items": books}]
+        local = copy.deepcopy(host)
+        local["objects"][2]["id"] = local["containers"][0]["owner"] = "o:101"
+        local["objects"][2]["state"]["IsOn"] = False
+        local["containers"][0]["items"].reverse()
+        for i in range(2):
+            local["objects"][i]["identity"] = f"{i+5:032x}"
+        local["objects"].reverse()
+        self.assertEqual(baseline_world_bindings(host, local),
+                         {books[0]: books[0], books[1]: books[1], "o:100": "o:101"})
+        local["objects"][1]["id"] = local["containers"][0]["items"][0] = "o:404"
+        with self.assertRaisesRegex(ProtocolError, "ambiguous.*matches=2"):
+            baseline_world_bindings(host, local)
+
+    def test_reserve_later_shared_identity_before_fallback(self):
+        host = ReferenceEngine().capture()
+        for obj in host["objects"]:
+            obj.update(resource="same", lot="11", position=[0, 0, 0])
+        host["objects"][1]["identity"] = "a" * 32
+        local = copy.deepcopy(host)
+        local["objects"].reverse()
+        self.assertEqual(baseline_world_bindings(host, local),
+                         {"obj:coffee": "obj:coffee", "obj:chair": "obj:chair"})
+
     def test_saved_identities_bind_identical_colocated_items_after_movement(self):
         host = ReferenceEngine().capture()
         for index, obj in enumerate(host["objects"], 1):

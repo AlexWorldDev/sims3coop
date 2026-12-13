@@ -15,19 +15,28 @@ namespace Sims3Coop
         {
             public readonly List<GameObject> Entities = new List<GameObject>();
             public readonly List<string> Rows = new List<string>();
+            public readonly Dictionary<string, string> Owners = new Dictionary<string, string>();
         }
 
         private static ContainmentCapture CaptureContainment()
         {
             ContainmentCapture capture = new ContainmentCapture();
+            using (IEnumerator<int> scan = ScanContainment(capture)) while (scan.MoveNext()) { }
+            return capture;
+        }
+
+        private static IEnumerator<int> ScanContainment(ContainmentCapture capture)
+        {
             Queue<GameObject> pending = new Queue<GameObject>();
             Dictionary<GameObject, bool> seen = new Dictionary<GameObject, bool>();
             Dictionary<Sims3.Gameplay.Inventory, bool> inventories = new Dictionary<Sims3.Gameplay.Inventory, bool>();
-            Dictionary<string, string> owners = new Dictionary<string, string>();
+            Dictionary<string, string> owners = capture.Owners;
+            int work = 0;
             foreach (Sim sim in LotManager.Actors) if (sim != null) pending.Enqueue(sim);
             foreach (GameObject obj in Sims3.Gameplay.Queries.GetObjects<GameObject>()) if (obj != null) pending.Enqueue(obj);
             while (pending.Count > 0)
             {
+                if (++work % 64 == 0) yield return 0;
                 GameObject obj = pending.Dequeue();
                 if (obj == null || obj.HasBeenDestroyed || seen.ContainsKey(obj) || obj is Lot || obj is Terrain) continue;
                 seen.Add(obj, true); capture.Entities.Add(obj);
@@ -87,8 +96,10 @@ namespace Sims3Coop
                 }
             }
             foreach (GameObject obj in capture.Entities)
+            {
+                if (++work % 128 == 0) yield return 0;
                 if (obj.InInventory && !owners.ContainsKey(NativeObjectId(obj))) throw new InvalidOperationException("Inventory flag without captured owner");
-            return capture;
+            }
         }
 
         private sealed class Placement

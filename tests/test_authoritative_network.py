@@ -45,6 +45,44 @@ class NetworkRoom(unittest.IsolatedAsyncioTestCase):
         self.temp.cleanup()
 
 
+class HostIdleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_host_parks_without_guest_and_sends_fresh_world_on_join(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = {"game_version": "1.67.2.024037", "save_sha256": "0"*64, "content_sha256": "1"*64}
+            config, one, two = create_session(manifest, root / "invites")
+            server = AuthoritativeServer(config, root / "server")
+            listener = await asyncio.start_server(server.handle, "127.0.0.1", 0)
+            port = listener.sockets[0].getsockname()[1]
+            engine = ReferenceEngine()
+            engine.sliced_catalog = True
+            host = await AuthoritativeClient.open("127.0.0.1", port, one, "101")
+            task = asyncio.create_task(run_host(host, engine, root / "out"))
+            guest = None
+            try:
+                await host.wait_world(lambda v: v.get("host_receipt") and server.authority.parked, timeout=5)
+                self.assertEqual(set(host.latest["world"]), {"epoch"})
+                revision = server.authority.revision
+                await asyncio.sleep(0.8)
+                self.assertEqual(server.authority.revision, revision)
+                engine.world["households"][0]["funds"] = 12345
+                guest = await AuthoritativeClient.open("127.0.0.1", port, two, "202")
+                fresh = await guest.wait_world(timeout=5)
+                self.assertGreater(fresh["revision"], revision)
+                self.assertEqual(fresh["world"]["households"][0]["funds"], 12345)
+                await guest.applied(fresh)
+                await guest.wait_world(lambda v: v["status"] == "ready", timeout=5)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                if guest:
+                    await guest.close()
+                await host.close()
+                listener.close()
+                await listener.wait_closed()
+                await server.close()
+
+
 class SharedHouseholdTests(NetworkRoom):
     shared = True
 

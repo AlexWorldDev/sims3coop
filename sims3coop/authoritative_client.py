@@ -237,6 +237,7 @@ async def run_host(client, engine, folder):
     folder.mkdir(parents=True, exist_ok=True)
     speed = None
     saved = set()
+    compact_host = getattr(engine, "sliced_catalog", False) is True
     try:
         while True:
             client.check()
@@ -246,11 +247,19 @@ async def run_host(client, engine, folder):
                 await resolve(engine.speed(target_speed))
                 speed = target_speed
             if view:
+                vote = None
                 if gameplay_ready(view) and hasattr(engine, "poll_speed"):
                     vote = await engine.poll_speed()
                     if vote is not None:
                         await client.vote_speed(vote)
                         await engine.ack_speed(vote)
+                if (compact_host and view.get("host_receipt") and gameplay_ready(view) and
+                        view["players"] == 1 and not view["commands"] and target_speed == 0 and
+                        vote is None and engine.world and engine.world["clock"]["speed"] == 0):
+                    await client.send({"type": "host_idle", "epoch": view["world"]["epoch"],
+                                       "revision": view["revision"]})
+                    await asyncio.sleep(0.25)
+                    continue
                 if view.get("world"):
                     await client.applied(view)
                 for command in view["commands"]:
@@ -274,7 +283,8 @@ async def run_host(client, engine, folder):
             world = await resolve(engine.capture())
             if world["clock"]["speed"] != target_speed:
                 speed = None
-            await client.send({"type": "host_world", "world": world, "capabilities": engine.capabilities})
+            await client.send({"type": "host_world", "world": world, "capabilities": engine.capabilities,
+                               "host_receipt": compact_host})
             await asyncio.sleep(0.25)
     finally:
         # A lost connection leaves the authoritative engine paused.

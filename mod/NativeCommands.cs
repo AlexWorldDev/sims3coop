@@ -35,6 +35,7 @@ namespace Sims3Coop
 
         private static void ResetNative()
         {
+            StopCatalog();
             ConfigureGate(false);
             GuestIntents.Clear(); sIntentSequence = 0; sGuestFault = null; sGuestHousehold = 0; sApplyDepth = 0;
             HudQueues.Clear(); HudCancels.Clear();
@@ -59,6 +60,17 @@ namespace Sims3Coop
             string payload = Encoding.UTF8.GetString(Convert.FromBase64String(fields[4]));
             string identity = fields[3] + "|" + payload;
             sNativeLast = DateTime.UtcNow;
+            // A new RPC supersedes an unfinished scan after cancellation.
+            StopCatalog();
+            if (fields[3] == "catalog_sliced" && sNativeRole == "host" && ExportFrame != null &&
+                Household.ActiveHousehold != null)
+            {
+                sNativeReply = null;
+                sCatalogRequest = request;
+                sCatalogOutput = new StringBuilder();
+                sCatalogScan = ScanCatalog(sCatalogOutput);
+                return;
+            }
             if (NativeResults.ContainsKey(request))
             {
                 if (NativeRequests[request] != identity) throw new InvalidOperationException("Native request ID reused");
@@ -142,7 +154,7 @@ namespace Sims3Coop
             {
                 if (Household.ActiveHousehold != null && p.Length == 1 && p[0] == "frames")
                     PrepareBulk();
-                return "backend-v5\tgo_here,interact,cancel,menu,move_object,save\tinput_gate=" + (GateAvailable() ? "installed" : "missing") +
+                return "backend-v5\tgo_here,interact,cancel,menu,move_object,save\tcatalog=sliced-v1\tinput_gate=" + (GateAvailable() ? "installed" : "missing") +
                     (ExportFrame != null ? "\tframes=ready\tbinding=bulk-v1\tobject_delta=v1" : "\tframes=paged") +
                     "\tobject_mirror=transforms-scalars-lifecycle\tcontainers=inventory-slot\tanimation_mirror=" +
                     (Household.ActiveHousehold == null ? "deferred" : InstallBoundaries() ? "boundary-stream" : "missing") +
@@ -312,11 +324,39 @@ namespace Sims3Coop
 
         private static string NativeCapture()
         {
+            StringBuilder output = new StringBuilder();
+            using (IEnumerator<int> scan = ScanCatalog(output)) while (scan.MoveNext()) { }
+            return output.ToString();
+        }
+
+        private static IEnumerator<int> ScanCatalog(StringBuilder output)
+        {
             if (sVisualFault != null) throw new InvalidOperationException(sVisualFault);
             List<GameObject> destroyed = new List<GameObject>();
             foreach (GameObject obj in NativeIds.Keys) if (obj.HasBeenDestroyed) destroyed.Add(obj);
             foreach (GameObject obj in destroyed) { NativeObjects.Remove(NativeIds[obj]); NativeIds.Remove(obj); ObjectRows.Remove(obj); }
-            StringBuilder output = new StringBuilder();
+            ContainmentCapture containment = new ContainmentCapture();
+            using (IEnumerator<int> scan = ScanContainment(containment))
+                while (scan.MoveNext()) yield return 0;
+            int work = 0;
+            foreach (GameObject obj in containment.Entities)
+            {
+                if (++work % 32 == 0) yield return 0;
+                if (obj == null || obj is Sim || obj is Terrain || obj is Lot) continue;
+                if (obj.HasBeenDestroyed || obj.InInventory != containment.Owners.ContainsKey(NativeObjectId(obj)))
+                    throw new InvalidOperationException("Object changed during capture");
+                output.Append(CaptureObjectRow(obj));
+                CaptureObjectScalars(output, obj);
+                if (output.Length > 8 * 1024 * 1024) throw new InvalidOperationException("Native world snapshot too large");
+            }
+            foreach (string line in containment.Rows) output.Append(line).Append('\n');
+            // Sample actors, queues, clock and presentation together at publication.
+            CaptureActors(output);
+            CapturePresentation(output);
+        }
+
+        private static void CaptureActors(StringBuilder output)
+        {
             int speed = (int)Sims3.Gameplay.Gameflow.CurrentGameSpeed;
             if (Sims3.Gameplay.Gameflow.CurrentGameSpeed == Sims3.SimIFace.Gameflow.GameSpeed.Pause) speed = 0;
             else if (Sims3.Gameplay.Gameflow.CurrentGameSpeed == Sims3.SimIFace.Gameflow.GameSpeed.Normal) speed = 1;
@@ -342,17 +382,6 @@ namespace Sims3Coop
                     foreach (InteractionInstance interaction in sim.InteractionQueue.InteractionList)
                         CaptureQueue(output, sim, interaction);
             }
-            ContainmentCapture containment = CaptureContainment();
-            foreach (GameObject obj in containment.Entities)
-            {
-                if (obj == null || obj is Sim || obj is Terrain || obj is Lot || obj.HasBeenDestroyed) continue;
-                output.Append(CaptureObjectRow(obj));
-                CaptureObjectScalars(output, obj);
-                if (output.Length > 8 * 1024 * 1024) throw new InvalidOperationException("Native world snapshot too large");
-            }
-            foreach (string line in containment.Rows) output.Append(line).Append('\n');
-            CapturePresentation(output);
-            return output.ToString();
         }
 
         private static string NativeSave(string id)

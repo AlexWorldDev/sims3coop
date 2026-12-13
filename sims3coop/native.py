@@ -158,6 +158,7 @@ class NativeHost:
         self.saves = Path(saves_folder).resolve()
         self.world = None
         self._dormant = None
+        self.sliced_catalog = False
 
     def decode_catalog(self, raw):
         world = parse_capture(raw)
@@ -174,6 +175,7 @@ class NativeHost:
 
     async def initialize(self):
         info = await self.rpc.call("info")
+        self.sliced_catalog = "catalog=sliced-v1" in info.split("\t") and getattr(self.rpc.memory, "supports_bulk", False)
         self.capabilities = list(type(self).capabilities)
         if "animation_mirror=boundary-stream" in info:
             self.capabilities.append("presentation-sacs-v1")
@@ -184,7 +186,8 @@ class NativeHost:
 
     async def capture(self):
         if getattr(self.rpc.memory, "supports_bulk", False):
-            sequence = int(await self.rpc.call("catalog_bulk"))
+            operation = "catalog_sliced" if self.sliced_catalog else "catalog_bulk"
+            sequence = int(await self.rpc.call(operation))
             return self.decode_catalog(self.rpc.memory.read_bulk(self.rpc.epoch, sequence))
         length = int(await self.rpc.call("catalog"))
         if not 0 <= length <= 8 * 1024**2:

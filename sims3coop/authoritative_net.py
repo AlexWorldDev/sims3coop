@@ -61,6 +61,7 @@ class AuthoritativeServer:
             await channel.send({"type": "welcome", "mode": "host-authoritative-v2", "household": hello["household"],
                                 "compact_world": int(channel.compact_world)})
             LOG.info("Authoritative player %s connected, household %s", player, hello["household"])
+            receipt_only = False
 
             async def updates():
                 sent_revision = None
@@ -68,12 +69,18 @@ class AuthoritativeServer:
                     # Reliable responses cannot be overwritten by a newer snapshot.
                     while not replies.empty():
                         await send_message(channel, replies.get_nowait())
+                    waiting = player == "two" and self.authority.parked
                     reuse = channel.compact_world and sent_revision == self.authority.revision and bool(sent_revision)
-                    view = self.authority.view(player, after, include_world=not reuse)
-                    if reuse:
+                    view = self.authority.view(player, after, include_world=not (reuse or receipt_only or waiting))
+                    if receipt_only and self.authority.world:
+                        # The native host already owns the full frame. It only
+                        # needs the accepted epoch to acknowledge the revision.
+                        view["world"] = {"epoch": self.authority.world["epoch"]}
+                        view["host_receipt"] = True
+                    elif reuse and not waiting:
                         view["reuse_world"] = True
                     await send_message(channel, view)
-                    sent_revision = view["revision"]
+                    sent_revision = None if waiting else view["revision"]
                     # Keep the world cadence independent from file transfer.
                     # A queued save chunk should not wait a full world tick.
                     deadline = time.monotonic() + 0.25
@@ -95,7 +102,12 @@ class AuthoritativeServer:
                     if time.monotonic() - last_host_frame < 0.075:
                         raise ProtocolError("host snapshot rate too high")
                     self.authority.publish(player, body["world"], body["capabilities"])
+                    receipt_only = body.get("host_receipt") is True
                     last_host_frame = time.monotonic()
+                elif kind == "host_idle":
+                    if not receipt_only:
+                        raise ProtocolError("host receipts not negotiated")
+                    self.authority.idle_host(player, body["epoch"], body["revision"])
                 elif kind == "applied":
                     self.authority.acknowledge(player, body["epoch"], body["revision"])
                 elif kind == "intent":

@@ -41,14 +41,32 @@ namespace Sims3Coop
             return properties[name];
         }
 
+        private static readonly Dictionary<Type, PropertyInfo[]> CaptureProperties = new Dictionary<Type, PropertyInfo[]>();
+        private static readonly string TrueScalar = B64("b:1"), FalseScalar = B64("b:0");
+
         private static void CaptureObjectScalars(StringBuilder output, GameObject obj)
         {
-            foreach (string name in ScalarProperties)
+            // Resolve the whitelist once per concrete type. Still sample live
+            // values every frame, including those changed by the simulator.
+            PropertyInfo[] properties;
+            Type type = obj.GetType();
+            if (!CaptureProperties.TryGetValue(type, out properties))
             {
-                PropertyInfo property = ScalarProperty(obj, name);
-                if (property == null) continue;
-                output.Append("P\t").Append(NativeObjectId(obj)).Append('\t').Append(name).Append('\t')
-                    .Append(B64(EncodeVisual(property.GetValue(obj, null)))).Append('\n');
+                List<PropertyInfo> found = new List<PropertyInfo>();
+                foreach (string name in ScalarProperties)
+                {
+                    PropertyInfo property = ScalarProperty(obj, name);
+                    if (property != null) found.Add(property);
+                }
+                properties = found.ToArray();
+                CaptureProperties.Add(type, properties);
+            }
+            foreach (PropertyInfo property in properties)
+            {
+                object value = property.GetValue(obj, null);
+                string encoded = value is bool ? ((bool)value ? TrueScalar : FalseScalar) : B64(EncodeVisual(value));
+                output.Append("P\t").Append(NativeObjectId(obj)).Append('\t').Append(property.Name).Append('\t')
+                    .Append(encoded).Append('\n');
             }
         }
 

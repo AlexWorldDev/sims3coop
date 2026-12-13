@@ -659,6 +659,15 @@ internal static class SyntheticGame
         if(Object.ReferenceEquals(sacs,Sims3.SimIFace.SacsProxy.Current) || Object.ReferenceEquals(animation,Sims3.SimIFace.Animation.Current))
             throw new Exception("Expected both presentation adapters to be installed");
         StartupRpc("role", "host", 12);
+        for(int i=0;i<13002;i++)
+            Sims3.Gameplay.Queries.All.Add(new Sims3.Gameplay.Abstracts.GameObject {
+                ObjectId=new Sims3.SimIFace.ObjectGuid((ulong)(50000+i)) });
+        if(StartupRpc("catalog_sliced", "", 24)!="2") throw new Exception("Sliced scan failed");
+        string bulk=System.Text.Encoding.UTF8.GetString(output,64,BitConverter.ToInt32(output,44));
+        int rows=0;
+        foreach(string row in bulk.Split('\n')) if(row.StartsWith("O\t")) rows++;
+        if(rows!=13002)
+            throw new Exception("Incomplete object stream after sliced capture");
         if(StartupRpc("save", "metadata", 14)!="Coop_metadata.sims3" || Sims3.UI.Responder.Instance.OptionsModel.Saves!=1)
             throw new Exception("Checkpoint bypassed the complete game save API");
         Sims3.UI.Responder.Instance.OptionsModel.Succeeds=false;
@@ -695,6 +704,20 @@ internal static class SyntheticGame
         Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
         string state=System.Text.Encoding.UTF8.GetString(mailbox,72,BitConverter.ToInt32(mailbox,68));
         string[] fields=state.Split('|');
+        if(operation=="catalog_sliced")
+        {
+            int pumps=1;
+            while(fields.Length==8 && pumps<150)
+            {
+                if(BitConverter.ToInt32(Sims3Coop.Coop.ExportFrame,40)!=0)
+                    throw new Exception("Partial world published");
+                Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
+                pumps++;
+                fields=System.Text.Encoding.UTF8.GetString(mailbox,72,BitConverter.ToInt32(mailbox,68)).Split('|');
+            }
+            if(pumps<2 || pumps>=150) throw new Exception("Unbounded synchronous capture or no progress");
+            Console.WriteLine("SLICED:pumps="+pumps);
+        }
         if(fields.Length!=9 || fields[0]!="STATE") throw new Exception("RPC did not publish a state/reply: "+state);
         string[] reply=System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(fields[8])).Split(new char[]{'\t'},3);
         if(reply[0]!="startup-"+seq) throw new Exception("Stale startup RPC reply");
