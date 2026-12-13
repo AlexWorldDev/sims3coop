@@ -442,7 +442,7 @@ class NativeGuestTests(unittest.TestCase):
             world = await host.capture()
             self.assertEqual(len(world["objects"]), 2001)
             await guest.apply(world, 2)
-            self.assertEqual(operations, [("host", "catalog_bulk"), ("guest", "mirror_bulk")])
+            self.assertEqual(operations, [("host", "catalog_sliced"), ("guest", "mirror_bulk")])
             local = await guest.backend.capture()
             self.assertEqual(len(local["objects"]), 2001)
             self.assertEqual({o["id"] for o in local["objects"]}, {o["id"] for o in world["objects"]})
