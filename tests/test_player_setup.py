@@ -11,6 +11,16 @@ from sims3coop.launcher import Launcher, select_pid
 
 
 class PlayerSetupTests(unittest.TestCase):
+    def test_denied_game_process_has_specific_recovery_advice(self):
+        from sims3coop.windows import game_access_error
+        denied = PermissionError("access denied")
+        denied.winerror = 5
+        message = str(game_access_error(123, denied))
+        for word in ("PID 123", "WinError 5", "без прав администратора", "TS3W.exe"):
+            self.assertIn(word, message)
+        other = OSError("process exited")
+        self.assertIs(game_access_error(123, other), other)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

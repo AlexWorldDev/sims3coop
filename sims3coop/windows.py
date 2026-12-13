@@ -13,6 +13,17 @@ from .mailbox import MAGIC, TOTAL, INBOUND, SLOT
 from . import bulk
 
 
+def game_access_error(pid, error):
+    """Keep process permission failures distinct from denied file access."""
+    if getattr(error, "winerror", None) != 5:
+        return error
+    return PermissionError(
+        f"Windows отказала в доступе к процессу игры (PID {pid}, WinError 5). "
+        "Проверьте, что игра и Sims3Coop запущены от одного пользователя без прав администратора. "
+        "Если Sims3Launcher требует повышения прав, попробуйте открыть Game\\Bin\\TS3W.exe напрямую. "
+        "Сервер можно оставить запущенным.")
+
+
 class MEMORY_BASIC_INFORMATION(C.Structure):
     _fields_ = [("BaseAddress", C.c_void_p), ("AllocationBase", C.c_void_p),
                 ("AllocationProtect", W.DWORD), ("PartitionId", W.WORD),
@@ -37,13 +48,13 @@ class GameMemory:
             method.restype = W.BOOL
         self.handle = self.api.OpenProcess(0x0400 | 0x0010 | 0x0020 | 0x0008, False, pid)
         if not self.handle:
-            raise C.WinError(C.get_last_error())
+            raise game_access_error(pid, C.WinError(C.get_last_error()))
         self.base = None
         self.bulk_bases = {}
         try:
             path, size = C.create_unicode_buffer(32768), W.DWORD(32768)
             if not self.api.QueryFullProcessImageNameW(self.handle, 0, path, C.byref(size)):
-                raise C.WinError(C.get_last_error())
+                raise game_access_error(pid, C.WinError(C.get_last_error()))
             if os.path.basename(path.value).lower() not in ("ts3w.exe", "ts3.exe"):
                 raise ValueError("The selected process is not TS3W.exe / TS3.exe")
         except Exception:
