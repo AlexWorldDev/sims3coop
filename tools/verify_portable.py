@@ -1,5 +1,6 @@
 """Exercise the shipped binary in an isolated profile using local build fixtures."""
 from contextlib import closing
+import argparse
 import os
 from pathlib import Path
 import queue
@@ -36,10 +37,10 @@ def fixture(game):
         writer.save(str(game / (base + ".package")))
 
 
-def verify(root):
+def verify(root, name="Sims3Coop.exe"):
     app = root / "Чистая папка"
     app.mkdir()
-    exe = app / "Sims3Coop.exe"
+    exe = app / name
     shutil.copyfile(ROOT / "release" / exe.name, exe)
     profile = root / "Новое имя"
     temp = profile / "Temp"
@@ -71,6 +72,12 @@ def verify(root):
     assert "Пакеты установлены" in log
     for name in (SCRIPT, ENGINE):
         assert digest(mods / "Packages" / name) == digest(ROOT / "dist" / name)
+    (mods.parent / "Options.ini").write_bytes(b"fullscreen = 1\r\nresolution = 1366 768 60\r\n")
+    (mods.parent / "xcpt-PRIVATE.txt").write_bytes(
+        b'User name: PRIVATE\r\naddress: 0xabcdef "C:\\PRIVATE\\TS3W.exe":0x1234\r\n')
+    preview = run("diagnose", "--saves", mods.parent / "Saves", "--game-bin", game)
+    assert preview.count("совпадает с EXE") == 2 and "1.67.2.024037" in preview
+    assert "TS3W.exe" in preview and "PRIVATE" not in preview and "1366 768" in preview
     local = profile / "Sims3Coop/local"
     assert any((local / "install-backups").iterdir())
     inventory = local / "content.json"
@@ -122,8 +129,11 @@ def verify(root):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--recovery", action="store_true")
+    args = parser.parse_args()
     if not __debug__ or sys.platform != "win32":
         raise RuntimeError("Use Windows Python without -O")
     (ROOT / "local").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "local") as tmp:
-        verify(Path(tmp))
+        verify(Path(tmp), "Sims3Coop-Recovery.exe" if args.recovery else "Sims3Coop.exe")

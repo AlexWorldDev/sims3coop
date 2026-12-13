@@ -136,6 +136,9 @@ def parser():
     kit = sub.add_parser("install-kit", help="Build and install matching packages using the offline player kit")
     kit.add_argument("--game-bin", required=True)
     kit.add_argument("--mods", required=True)
+    diagnose = sub.add_parser("diagnose", help="Preview a local startup report without changing any game files")
+    diagnose.add_argument("--saves", required=True)
+    diagnose.add_argument("--game-bin")
     check = sub.add_parser("check-room", help="Compare invitation, save and content without opening the game")
     manifest_args(check)
     check.add_argument("--player", required=True, choices=["one", "two"])
@@ -230,6 +233,9 @@ def main(argv=None):
         elif args.command == "authority-demo":
             from .authority_demo import demo
             asyncio.run(demo())
+        elif args.command == "diagnose":
+            from .recovery import report
+            print(report(args.saves, args.game_bin))
         elif args.command == "install-kit":
             from .kit import install_kit
             packages, backup = install_kit(args.game_bin, args.mods)

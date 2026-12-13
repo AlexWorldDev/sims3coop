@@ -10,6 +10,21 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .paths import RESOURCES, WORKSPACE as ROOT, worker_command
+from .recovery import disable_coop, profile_for, report, set_windowed
+
+
+def require_closed_game():
+    if os.name != "nt":
+        return
+    result = subprocess.run([str(Path(os.environ["SystemRoot"]) / "System32/tasklist.exe"), "/FO", "CSV", "/NH"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW,
+                            timeout=10)
+    names = {row[0].lower() for row in csv.reader(result.stdout.decode("ascii", "replace").splitlines())
+             if len(row) > 1 and row[1].isdigit()}
+    if result.returncode or not names:
+        raise ValueError("Не удалось проверить, закрыта ли игра.")
+    if names.intersection(("ts3w.exe", "ts3.exe", "sims3launcher.exe", "sims3launcherw.exe")):
+        raise ValueError("Сначала закройте игру и официальный лаунчер The Sims 3.")
 
 
 def select_pid(text):
@@ -40,7 +55,10 @@ class Launcher:
         root.protocol("WM_DELETE_WINDOW", self.close)
         box = ttk.Frame(root, padding=18)
         box.pack(fill="both", expand=True)
-        ttk.Label(box, text="The Sims 3 · Вместе в одном городе", font=("Segoe UI", 18, "bold")).pack(anchor="w")
+        heading = ttk.Frame(box)
+        heading.pack(fill="x")
+        ttk.Button(heading, text="Сбой игры", command=self.troubleshoot).pack(side="right")
+        ttk.Label(heading, text="The Sims 3 · Вместе в одном городе", font=("Segoe UI", 18, "bold")).pack(side="left")
         ttk.Label(box, text="Экспериментальная версия. Используйте копию сохранения. Совместное прохождение на двух ПК ещё не проверено.",
                   wraplength=850).pack(anchor="w", pady=(6, 14))
         form = ttk.Frame(box)
@@ -119,8 +137,68 @@ class Launcher:
                 raise ValueError("Выберите папку Saves в пользовательской папке The Sims 3")
             mods = saves.parent / "Mods"
             if messagebox.askokcancel("Установка", f"Сначала закройте игру. Установить два пакета в {mods}? Предыдущие версии и кэш будут скопированы в local/install-backups."):
+                require_closed_game()
                 self.start("установка", ["install-kit", "--game-bin", self.value("game"), "--mods", str(mods)])
         self.safely(prepare)
+
+    def troubleshoot(self):
+        self.safely(self.open_recovery)
+
+    def open_recovery(self):
+        saves = Path(self.value("saves"))
+        profile = profile_for(saves)
+        game = self.values["game"].get().strip()
+        window = tk.Toplevel(self.root)
+        window.title("Сбой игры — диагностика запуска")
+        window.transient(self.root)
+        window.grab_set()
+        box = ttk.Frame(window, padding=12)
+        box.pack(fill="both", expand=True)
+        ttk.Label(box, text=f"Проверьте папку профиля\n{profile}\n\n"
+                  "1. Закройте игру и её официальный лаунчер. Отключите кооп. Проверьте меню и новый город без сохранения.\n"
+                  "2. Если сбой остался, закройте игру и попробуйте оконный режим. Разрешение в игре пока не меняйте.\n"
+                  "3. После сбоя обновите и скопируйте отчёт. Он никуда не отправляется автоматически.",
+                  wraplength=660).pack(anchor="w")
+        actions = ttk.Frame(box)
+        actions.pack(fill="x", pady=8)
+        from tkinter.scrolledtext import ScrolledText
+        text = ScrolledText(box, width=80, height=16, wrap="word", font=("Consolas", 10), state="disabled")
+        text.pack(fill="both", expand=True)
+        status = tk.StringVar(value="Закройте это окно, чтобы изменить путь Saves.")
+        ttk.Label(box, textvariable=status, wraplength=660).pack(anchor="w", pady=6)
+
+        def refresh():
+            text.configure(state="normal")
+            text.delete("1.0", "end")
+            try:
+                text.insert("end", report(saves, game))
+            finally:
+                text.configure(state="disabled")
+
+        def apply_change(action, question):
+            if self.closing or any(job.poll() is None for job in self.jobs.values()):
+                raise ValueError("Сначала завершите операции лаунчера.")
+            if not messagebox.askokcancel("Сбой игры", question + f"\n\n{profile}", parent=window):
+                return
+            require_closed_game()
+            backup = action(saves)
+            status.set(f"Готово. Резервная копия в {backup}")
+            self.messages.put(status.get())
+            refresh()
+
+        def copy():
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text.get("1.0", "end-1c"))
+            status.set("Отчёт скопирован. Перед отправкой просмотрите текст.")
+
+        for label, fn in (
+            ("Отключить кооп", lambda: apply_change(disable_coop,
+                "Перенести штатные пакеты коопа и scriptCache.package в отдельную папку рядом с Saves?")),
+            ("Оконный режим", lambda: apply_change(set_windowed,
+                "Сделать копию Options.ini и установить fullscreen = 0?")),
+            ("Обновить отчёт", refresh), ("Копировать отчёт", copy)):
+            ttk.Button(actions, text=label, command=lambda f=fn: self.safely(f)).pack(side="left", padx=3)
+        refresh()
 
     def verify(self):
         self.safely(lambda: self.start("проверка", ["check-room", *self.manifest_args(),
@@ -157,7 +235,7 @@ class Launcher:
     def safely(self, callback):
         try:
             callback()
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             messagebox.showerror("Sims 3 Co-op", str(exc))
 
     def build(self):
