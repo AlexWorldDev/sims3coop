@@ -11,7 +11,7 @@ from . import VERSION
 from .protocol import canonical
 from .session import create_invitation, load_invitation, make_manifest, tree_hash
 
-CONTENT_SUFFIXES = {".package", ".ebc", ".dbc", ".dll", ".exe", ".world"}
+CONTENT_SUFFIXES = {".package", ".ebc", ".dbc", ".dll", ".exe", ".world", ".asi"}
 
 
 def inventory(folders):

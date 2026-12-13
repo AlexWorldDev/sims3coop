@@ -10,9 +10,11 @@ import tkinter as tk
 from tkinter import ttk, filedialog
 
 from .pairing import address, local_addresses, pin
+from .content_ui import InventoryWindow, Review
 from .paths import WORKSPACE
 from .quick_room import Room, follow, join
 from .quick_setup import cities, find_game, prepare
+from .recovery import LaunchTrace
 
 
 async def session(data, ip, code, emit, stop, closed):
@@ -22,13 +24,13 @@ async def session(data, ip, code, emit, stop, closed):
         try:
             await room.start()
             data.update(host=ip, bind=ip)
-            if room.reverse:
+            if room.deferred:
                 emit(("waiting", data, room.code))
                 while not room.ready.is_set():
                     if stop.is_set() or room.failed:
                         return
                     await asyncio.sleep(.2)
-            emit(("ready", data, "" if room.reverse else room.code))
+            emit(("ready", data, "" if room.deferred else room.code))
             while not stop.is_set():
                 await asyncio.sleep(.2)
         finally:
@@ -113,6 +115,9 @@ class QuickPanel:
         self.action.pack(side="left")
         self.play = ttk.Button(self.buttons, text="Запустить Sims 3", command=lambda: app.safely(self.launch_game), state="disabled")
         self.play.pack(side="left", padx=10)
+        self.window = self.review = None
+        self.show_inventory = ttk.Button(self.buttons, text="Опись файлов", state="disabled", command=lambda: self.window.open())
+        self.show_inventory.pack(side="left")
         self.result = tk.StringVar()
         ttk.Label(frame, textvariable=self.result, font=("Segoe UI", 12, "bold"), wraplength=760).grid(
             row=6, column=0, columnspan=3, sticky="w", pady=6)
@@ -163,7 +168,20 @@ class QuickPanel:
         exe = game / "TS3W.exe"
         if not exe.is_file():
             raise ValueError("Не найден TS3W.exe в выбранной папке игры.")
-        subprocess.Popen([str(exe)], cwd=game)
+        trace = LaunchTrace(self.app.value("saves"))
+        process = subprocess.Popen([str(exe)], cwd=game)
+        self.app.launch_trace = trace
+
+        def check_exit():
+            if self.app.closing or self.app.launch_trace is not trace:
+                return
+            trace.exit_code = process.poll()
+            if trace.exit_code is None:
+                self.app.root.after(1000, check_exit)
+            else:
+                self.app.messages.put(f"Игра закрыта · 0x{trace.exit_code & 0xffffffff:08X}. "
+                                      "При вылете откройте «Сбой игры» → «Копировать отчёт».")
+        check_exit()
 
     def begin(self):
         app = self.app
@@ -192,6 +210,11 @@ class QuickPanel:
         app.tabs.tab(app.manual, state="disabled")
         for child in self.children():
             child.state(["disabled"])
+        if self.window:
+            self.window.win.destroy()
+        self.window = InventoryWindow(app.root, not host)
+        self.review = Review(app.messages.put, self.stop)
+        self.show_inventory.state(["!disabled"])
         self.thread = threading.Thread(target=self.worker, args=(game, saves, source, ip, code, reverse), daemon=True)
         self.thread.start()
 
@@ -211,7 +234,7 @@ class QuickPanel:
                 raise InterruptedError()
             emit(message)
         try:
-            data = prepare(game, saves, folder, report, self.closed, source, guest_city=reverse)
+            data = prepare(game, saves, folder, report, self.closed, source, guest_city=reverse, review=self.review)
             if not self.stop.is_set():
                 asyncio.run(session(data, ip, code, emit, self.stop, self.closed))
         except InterruptedError:
@@ -230,8 +253,14 @@ class QuickPanel:
 
     def event(self, event):
         app = self.app
+        if event[0] == "inventory":
+            if not self.stop.is_set():
+                self.window.event(*event[1:])
+            return
         if event[0] == "done":
             self.active = self.ready = False
+            self.window.finish()
+            self.window.win.withdraw()
             app.tabs.tab(app.manual, state="normal")
             for child in self.children():
                 child.state(["!disabled"])
@@ -245,10 +274,12 @@ class QuickPanel:
             return
         _, data, code = event
         if event[0] == "waiting":
+            self.window.win.withdraw()
             self.result.set(f"Код гостя   {code[:4]} {code[4:]}    ·    IP {data['host']}")
-            app.messages.put("Жду город гостя. Назовите ему код и дождитесь передачи, прежде чем запускать игру.")
+            app.messages.put("Сообщите гостю код и дождитесь проверки файлов и города перед запуском игры.")
             return
         self.ready = True
+        self.window.win.withdraw()
         self.play.state(["!disabled"])
         self.switch()
         for key in ("game", "saves", "save", "host", "bind", "inventory", "invite", "config"):

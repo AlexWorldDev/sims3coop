@@ -10,7 +10,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .paths import RESOURCES, WORKSPACE as ROOT, worker_command
-from .recovery import disable_coop, install_probe, profile_for, relocate_city, report, set_windowed
+from .recovery import disable_coop, install_probe, profile_for, relocate_city, report, script_only, set_windowed
 
 
 def require_closed_game():
@@ -46,6 +46,7 @@ def documents():
 
 class Launcher:
     closing = False
+    launch_trace = None
 
     def __init__(self, root):
         self.root, self.jobs, self.messages = root, {}, queue.Queue()
@@ -192,7 +193,7 @@ class Launcher:
             text.configure(state="normal")
             text.delete("1.0", "end")
             try:
-                text.insert("end", report(saves, game))
+                text.insert("end", report(saves, game, self.launch_trace))
             finally:
                 text.configure(state="disabled")
 
@@ -232,6 +233,10 @@ class Launcher:
 
         for label, restore in (("Убрать копию из Saves", False), ("Вернуть копию в Saves", True)):
             ttk.Button(cities, text=label, command=lambda r=restore: self.safely(lambda: move_city(r))).pack(side="left", padx=3)
+        if (RESOURCES / "kit/hashes.json").is_file():
+            ttk.Button(cities, text="Тест без engine-gates", command=lambda: self.safely(lambda: apply_change(
+                script_only, "Оставить только основной скрипт для проверки загрузки? Старые пакеты и кэш попадут в резервную папку. "
+                "Запустите игру напрямую, без входа в комнату. Проверьте город без сохранения."))).pack(side="left", padx=3)
 
         for label, fn in (
             ("Отключить кооп", lambda: apply_change(disable_coop,
@@ -368,7 +373,8 @@ class Launcher:
         self.safely(lambda: self.start("демонстрация протокола", ["authority-demo"]))
 
     def poll(self):
-        while True:
+        # Yield to Tk even when a large inventory keeps filling the queue.
+        for _ in range(160):
             try:
                 text = self.messages.get_nowait()
             except queue.Empty:
@@ -381,7 +387,7 @@ class Launcher:
             self.log.see("end")
             self.log.configure(state="disabled")
             self.status.set(text)
-        self.root.after(100, self.poll)
+        self.root.after(100 if self.messages.empty() else 5, self.poll)
 
     def stop(self):
         self.quick.stop.set()

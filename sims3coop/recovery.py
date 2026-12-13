@@ -67,6 +67,37 @@ def disable_coop(saves):
     cache = profile / "scriptCache.package"
     if cache.is_file() and any(p.name != PROBE for p in targets):
         targets.append(cache)
+    return _isolate(profile, targets)
+
+
+def script_only(saves):
+    """Offline loading test with exactly one bundled script and a fresh cache."""
+    profile = profile_for(saves)
+    mods = profile / "Mods"
+    packages = mods / "Packages"
+    cfg = mods / "Resource.cfg"
+    if (not packages.is_dir() or packages.resolve() != packages or not cfg.is_file()
+            or not loads_packages(cfg)):
+        raise ValueError("Для теста нужен настроенный каталог Mods/Packages и Resource.cfg.")
+    if any(p not in (packages / ENGINE, packages / SCRIPT) for p in mods.rglob("*.package")):
+        raise ValueError("Для отдельной проверки уберите сторонние и контрольные пакеты из Mods.")
+    kit = RESOURCES / "kit"
+    source = kit / SCRIPT
+    expected = json.loads(_header(kit / "hashes.json"))[SCRIPT]
+    if digest(source) != expected:
+        raise ValueError("Не совпадает контрольная сумма скрипта в комплекте")
+    cache = profile / "scriptCache.package"
+    destination = packages / SCRIPT
+    targets = [p for p in (packages / ENGINE, destination, cache) if p.is_file()]
+    with tempfile.TemporaryDirectory(dir=mods) as tmp:
+        staged = Path(tmp) / "script.tmp"
+        shutil.copyfile(source, staged)
+        if digest(staged) != expected:
+            raise ValueError("Ошибка копирования скрипта")
+        return _isolate(profile, targets, staged, destination)
+
+
+def _isolate(profile, targets, staged=None, destination=None):
     for path in targets:
         if path.resolve() != path or path.is_symlink():
             raise ValueError("Обнаружена ссылка. Перенесите пакеты вручную после проверки пути.")
@@ -76,6 +107,8 @@ def disable_coop(saves):
         for path in targets:
             path.rename(backup / path.name)
             moved.append(path)
+        if staged:
+            staged.rename(destination)
     except OSError as error:
         for path in reversed(moved):
             try:
@@ -119,7 +152,27 @@ def _header(path):
     return data.decode("utf-8-sig", errors="replace")
 
 
-def report(saves, game_bin=None):
+def latest_crash(profile):
+    found = []
+    for path in profile.glob("xcpt*.txt"):
+        try:
+            if path.is_file() and not path.is_symlink():
+                found.append((path.stat().st_mtime_ns, path))
+        except FileNotFoundError:
+            continue
+    return max(found, default=None)
+
+
+class LaunchTrace:
+    """Session-local baseline. No command lines, dump files or process access."""
+    def __init__(self, saves):
+        self.profile = profile_for(saves)
+        self.started = datetime.now()
+        self.before = latest_crash(self.profile)
+        self.exit_code = None
+
+
+def report(saves, game_bin=None, trace=None):
     """Only allowlisted fields, never log filenames, raw lines, paths or dumps."""
     profile = profile_for(saves)
     lines = ["Sims3Coop 0.5 | Диагностика запуска", "Файлы на момент проверки"]
@@ -179,11 +232,21 @@ def report(saves, game_bin=None):
         lines.append("DeviceConfig.log отсутствует или пуст")
     for label in ("Name (driver)", "Name (database)", "Driver version", "Texture memory", "Memory"):
         field(device, label, rf"^[ \t]*{re.escape(label)}:[ \t]*([a-z0-9 ._\-+(),\[\]:<>]{{1,120}})\r?$")
-    crash = max((p for p in profile.glob("xcpt*.txt") if p.is_file() and not p.is_symlink()),
-                key=lambda p: p.stat().st_mtime, default=None)
-    if crash:
+    latest = latest_crash(profile)
+    if trace and trace.profile == profile:
+        lines.append("Запуск из лаунчера — " + trace.started.strftime("%Y-%m-%d %H:%M:%S"))
+        if trace.exit_code is not None:
+            lines.append(f"Код выхода TS3W.exe — 0x{trace.exit_code & 0xffffffff:08X}")
+        if latest == trace.before:
+            lines.append("Нового xcpt после запуска нет. Старые отчёты исключены.")
+            return "\n".join(lines)
+        if latest:
+            lines.append("После запуска появился или обновился xcpt")
+    elif latest:
         lines.append("Последний записанный сбой может относиться к другому запуску")
-        lines.append("Последний xcpt — " + datetime.fromtimestamp(crash.stat().st_mtime).strftime("%Y-%m-%d %H:%M"))
+    if latest:
+        stamp, crash = latest
+        lines.append("Последний xcpt — " + datetime.fromtimestamp(stamp / 1e9).strftime("%Y-%m-%d %H:%M:%S"))
         text = _header(crash)
         for key in ("Available physical memory", "Free virtual memory", "Total virtual memory"):
             field(text, key, rf"^{key}:[ \t]*(\d+ *Mb)")

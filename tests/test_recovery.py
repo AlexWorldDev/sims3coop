@@ -1,11 +1,13 @@
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from sims3coop.kit import ENGINE, SCRIPT
+from sims3coop.kit import ENGINE, SCRIPT, digest
 from sims3coop.launcher import require_closed_game
 from sims3coop.recovery import disable_coop, install_probe, profile_for, relocate_city, report, set_windowed
+from sims3coop.recovery import LaunchTrace, script_only
 from sims3coop.install import PROBE, script_keys
 from third_party.sims3_mcp.dbpf import TYPE_XML, Package
 
@@ -78,6 +80,47 @@ class RecoveryTests(unittest.TestCase):
         for name in (SCRIPT, ENGINE):
             self.assertEqual((self.packages / name).read_bytes(), name.encode())
         self.assertEqual(self.cache.read_bytes(), b"cache")
+
+    def test_isolate_engine_with_and_without_existing_packages(self):
+        cfg = self.packages.parent / "Resource.cfg"
+        cfg.write_text("Priority 500\nPackedFile Packages/*.package\n")
+        kit = self.root / "kit"
+        kit.mkdir()
+        (kit / SCRIPT).write_bytes(b"bundled")
+        (kit / "hashes.json").write_text(json.dumps({SCRIPT: digest(kit / SCRIPT)}))
+        with patch("sims3coop.recovery.RESOURCES", self.root):
+            with self.assertRaises(ValueError):
+                script_only(self.saves)
+            for name in ("another.package", "Sims3Coop.other.package"):
+                (self.packages / name).unlink()
+            backup = script_only(self.saves)
+            self.assertEqual((backup / ENGINE).read_bytes(), ENGINE.encode())
+            self.assertEqual((backup / SCRIPT).read_bytes(), SCRIPT.encode())
+            self.assertEqual((backup / self.cache.name).read_bytes(), b"cache")
+            self.assertFalse(self.cache.exists())
+            self.assertFalse((self.packages / ENGINE).exists())
+            disable_coop(self.saves)
+            self.cache.write_bytes(b"new")
+            script_only(self.saves)
+            self.assertEqual((self.packages / SCRIPT).read_bytes(), b"bundled")
+            self.assertFalse((self.packages / ENGINE).exists())
+            self.assertFalse(self.cache.exists())
+
+    def test_trace_filters_old_crashes_and_records_exit_without_personal_data(self):
+        (self.root / "xcpt-PRIVATE.txt").write_text("Free virtual memory: 450 Mb\n")
+        trace = LaunchTrace(self.saves)
+        trace.exit_code = -1073741819
+        text = report(self.saves, trace=trace)
+        self.assertIn("0xC0000005", text)
+        self.assertNotIn("450 Mb", text)
+        self.assertIn("Нового xcpt", text)
+        (self.root / "xcpt-PRIVATE.txt").unlink()
+        (self.root / "xcpt-NEW-PRIVATE.txt").write_text(
+            'Free virtual memory: 463 Mb\naddress: 0x1234 "C:\\PRIVATE\\MSVCR80.dll":0x0001:0x000162d7\n')
+        text = report(self.saves, trace=trace)
+        for expected in ("463 Mb", "MSVCR80.dll", "0x0001:0x000162d7"):
+            self.assertIn(expected, text)
+        self.assertNotIn("PRIVATE", text)
 
     def test_control_package_contains_no_script_and_leaves_existing_cache(self):
         cfg = self.packages.parent / "Resource.cfg"

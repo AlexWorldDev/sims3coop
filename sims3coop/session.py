@@ -7,7 +7,7 @@ from pathlib import Path
 from .protocol import canonical
 
 
-def tree_hash(folder, suffixes=None):
+def tree_hash(folder, suffixes=None, *, progress=None):
     folder = Path(folder).resolve()
     if not folder.is_dir():
         raise ValueError(f"Folder not found: {folder}")
@@ -18,10 +18,19 @@ def tree_hash(folder, suffixes=None):
         if not path.is_file() or (suffixes and path.suffix.lower() not in suffixes):
             continue
         count += 1
-        digest.update(path.relative_to(folder).as_posix().lower().encode("utf-8") + b"\0")
+        name = path.relative_to(folder).as_posix()
+        digest.update(name.lower().encode("utf-8") + b"\0")
+        if progress:
+            before = path.stat()
+            progress(name, before.st_size, None)
         with path.open("rb") as stream:
             file_hash = hashlib.file_digest(stream, "sha256").digest()
         digest.update(file_hash)
+        if progress:
+            after = path.stat()
+            if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                raise ValueError("Файл изменился во время проверки: " + name)
+            progress(name, after.st_size, file_hash.hex())
     if not count:
         raise ValueError(f"No matching files: {folder}")
     return digest.hexdigest()

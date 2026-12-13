@@ -7,7 +7,8 @@ import string
 import tempfile
 
 from .checkpoints import make_archive, restore_archive, verify_archive
-from .cli import check_save, content_hash, inventory, CONTENT_SUFFIXES
+from .cli import check_save
+from .content_sync import scan
 from .install import loads_packages, PROBE
 from .kit import ENGINE, SCRIPT, digest, install_kit
 from .paths import RESOURCES
@@ -87,7 +88,7 @@ def create_host_room(data, save, manifest):
                 guest=guest, server=config)
 
 
-def prepare(game, saves, folder, report, closed, source=None, kit=None, *, guest_city=False):
+def prepare(game, saves, folder, report, closed, source=None, kit=None, *, guest_city=False, review=None):
     try:
         import spake2
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -123,20 +124,11 @@ def prepare(game, saves, folder, report, closed, source=None, kit=None, *, guest
         install_kit(game, mods, kit)
     saves.mkdir(exist_ok=True)
     folder.mkdir(parents=True, exist_ok=False)
-    roots = []
-    labels = []
-    for label, path in (("Игра и DLC", game.parent.parent), ("DCCache", saves.parent / "DCCache"),
-                        ("Mods", mods), ("InstalledWorlds", saves.parent / "InstalledWorlds")):
-        if path.is_dir() and any(p.is_file() and p.suffix.lower() in CONTENT_SUFFIXES for p in path.rglob("*")):
-            report("Проверяю файлы · " + label)
-            roots.extend(inventory([path])["roots"])
-            labels.append(label)
-    data = {"format": 1, "roots": roots}
-    (folder / "inventory.json").write_text(json.dumps(data), encoding="utf-8")
     host = not source if guest_city else bool(source)
-    result = {"inventory": str(folder / "inventory.json"), "content": content_hash(data), "game": str(game),
+    result = {"inventory": str(folder / "inventory.json"), "game": str(game),
               "saves": str(saves), "player": "one" if host else "two", "guest_city": guest_city,
-              "groups": dict(zip(labels, (r["sha256"] for r in roots)))}
+              "review": review}
+    scan(result, report)
     if guest_city and not host:
         # A later checkpoint originates on the other PC. Never let the game
         # enumerate it automatically on the computer providing the city.
@@ -153,6 +145,6 @@ def prepare(game, saves, folder, report, closed, source=None, kit=None, *, guest
         closed()
         save = publish(archive, saves, info["sha256"], name, manifest["save_sha256"])
         result.update(save=str(save), archive=archive, sha=info["sha256"], city_hash=manifest["save_sha256"])
-        if host:
+        if host and not review:
             create_host_room(result, save, manifest)
     return result

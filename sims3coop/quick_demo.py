@@ -4,10 +4,28 @@ from pathlib import Path
 import tempfile
 
 from .checkpoints import make_archive
+from .kit import ENGINE, SCRIPT
 from .pairing import discover
 from .quick_room import Room, follow, join
 from .quick_setup import prepare
+from .recovery import disable_coop, script_only
 from .session import tree_hash
+
+
+class DemoReview:
+    """Only approve the single known test file in these temporary profiles."""
+    def show(self, kind, *args):
+        pass
+
+    async def decide(self, kind, rows, *plan):
+        if (len(rows) != 1 or rows[0][0] != "DCCache" or not rows[0][1]
+                or rows[0][1][0] != "Demo.dbc" or rows[0][2] is not None):
+            raise ValueError("Unexpected files in demo")
+        if kind == "choose":
+            return "to_guest", [0]
+        if kind != "approve" or plan != ("to_guest", [0]):
+            raise ValueError("Unexpected proposal in demo")
+        return True
 
 
 async def demo(game):
@@ -19,14 +37,20 @@ async def demo(game):
         (source / "Town.nhd").write_bytes(b"initial")
         saves = root / "Гость/Saves"
         saves.parent.mkdir()
-        host = prepare(game, source.parent, root / "one", print, lambda: None, source)
-        guest = prepare(game, saves, root / "two", print, lambda: None)
-        room = Room(host, "127.0.0.1", print, 0, 0)
+        sample = source.parent.parent / "DCCache/Demo.dbc"
+        sample.parent.mkdir()
+        sample.write_bytes(b"demo-content")
+        host = prepare(game, source.parent, root / "one", print, lambda: None, source, review=DemoReview())
+        guest = prepare(game, saves, root / "two", print, lambda: None, review=DemoReview())
+        room = Room(host, "127.0.0.1", print, 0, 0, closed=lambda: None)
         await room.start()
         link = task = None
         try:
             ip = await discover(room.discovery_port, ["127.0.0.1"])
             link = await join(guest, ip, room.code, print, lambda: None, room.port, room.game_port)
+            if (saves.parent / "DCCache/Demo.dbc").read_bytes() != sample.read_bytes() or host["content"] != guest["content"]:
+                raise ValueError("Content transfer mismatch")
+            print("MATCH:ok")
             if tree_hash(source) != tree_hash(guest["save"]) or tree_hash(source) != tree_hash(host["save"]):
                 raise ValueError("City mismatch in quick setup")
             task = asyncio.create_task(follow(link, saves, print))
@@ -94,4 +118,10 @@ async def demo(game):
                 await link.close()
             await reverse.close()
         print("GUEST-CITY:ok")
+        packages = saves.parent / "Mods/Packages"
+        disable_coop(saves)
+        script_only(saves)
+        if (packages / ENGINE).exists() or not (packages / SCRIPT).is_file() or tree_hash(saves) != before:
+            raise ValueError("Script isolation affected saves or left engine overrides")
+        print("SCRIPT-ONLY:ok")
     print("QUICK:ok")
