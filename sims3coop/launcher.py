@@ -10,7 +10,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .paths import RESOURCES, WORKSPACE as ROOT, worker_command
-from .recovery import disable_coop, profile_for, report, set_windowed
+from .recovery import disable_coop, install_probe, profile_for, report, set_windowed
 
 
 def require_closed_game():
@@ -182,7 +182,8 @@ class Launcher:
                 return
             require_closed_game()
             backup = action(saves)
-            status.set(f"Готово. Резервная копия в {backup}")
+            status.set(f"Готово. Резервная копия в {backup}" if backup else
+                       "Установлен только контрольный XML. После проверки нажмите «Отключить кооп».")
             self.messages.put(status.get())
             refresh()
 
@@ -193,7 +194,9 @@ class Launcher:
 
         for label, fn in (
             ("Отключить кооп", lambda: apply_change(disable_coop,
-                "Перенести штатные пакеты коопа и scriptCache.package в отдельную папку рядом с Saves?")),
+                "Перенести пакеты коопа или контрольный пакет в отдельную папку рядом с Saves? Для скриптов будет перенесён и кэш.")),
+            ("Тест .package", lambda: apply_change(install_probe,
+                "Добавить один контрольный XML без игровых скриптов в пустую папку Packages?")),
             ("Оконный режим", lambda: apply_change(set_windowed,
                 "Сделать копию Options.ini и установить fullscreen = 0?")),
             ("Обновить отчёт", refresh), ("Копировать отчёт", copy)):

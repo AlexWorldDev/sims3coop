@@ -199,12 +199,18 @@ internal static partial class Program
         var gate = Gate(module, hook, name);
         var body = target.Body.GetILProcessor();
         var first = target.Body.Instructions[0];
+        // No companion at world load. Bypass the helper and any boxing until
+        // its callback exists. Fall through into the original try region.
+        var resume = body.Create(OpCodes.Nop);
+        body.InsertBefore(first, body.Create(OpCodes.Ldsfld, hook.Fields.Single(f => f.Name == name)));
+        body.InsertBefore(first, body.Create(OpCodes.Brfalse, resume));
         body.InsertBefore(first, argument is null ? body.Create(OpCodes.Ldarg_0) : body.Create(OpCodes.Ldarg, argument));
         if (argument is not null && argument.ParameterType.IsValueType) body.InsertBefore(first, body.Create(OpCodes.Box, argument.ParameterType));
         body.InsertBefore(first, body.Create(OpCodes.Call, gate));
-        body.InsertBefore(first, body.Create(OpCodes.Brtrue, first));
+        body.InsertBefore(first, body.Create(OpCodes.Brtrue, resume));
         if (target.ReturnType.MetadataType == MetadataType.Boolean) body.InsertBefore(first, body.Create(OpCodes.Ldc_I4_0));
         body.InsertBefore(first, body.Create(OpCodes.Ret));
+        body.InsertBefore(first, resume);
         target.Body.MaxStackSize = Math.Max(2, target.Body.MaxStackSize);
     }
 }

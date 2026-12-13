@@ -8,7 +8,22 @@ import uuid
 
 from .build import ROOT
 from .paths import WORKSPACE
-from third_party.sims3_mcp.dbpf import TYPE_S3SA
+from third_party.sims3_mcp.dbpf import TYPE_S3SA, TYPE_XML, PackageWriter, fnv64
+
+PROBE = "Sims3Coop.Probe.package"
+
+
+def probe_bytes():
+    # A unique, unreferenced XML resource. No script assembly or game override.
+    writer = PackageWriter()
+    writer.add(TYPE_XML, 0, fnv64("Sims3Coop.Diagnostics.EmptyProbe"),
+               b'<?xml version="1.0" encoding="utf-8"?><base/>')
+    return writer.build()
+
+
+def loads_packages(cfg):
+    return bool(re.search(r"^[ \t]*PackedFile[ \t]+Packages[/\\]\*\.package(?:\s|$)",
+                          cfg.read_text(encoding="utf-8-sig", errors="replace"), re.I | re.M))
 
 
 def script_keys(path):
@@ -51,8 +66,9 @@ def install(mods, *, dist=None, backups=None):
     for name in names:
         if not (dist / name).is_file(): raise ValueError("Build both packages first: " + name)
     cfg = mods / "Resource.cfg"
-    if cfg.exists() and not re.search(r"^[ \t]*PackedFile[ \t]+Packages[/\\]\*\.package(?:\s|$)",
-                                      cfg.read_text(encoding="utf-8-sig", errors="replace"), re.I | re.M):
+    if (mods / "Packages" / PROBE).exists():
+        raise ValueError("Уберите контрольный пакет кнопкой «Сбой игры» → «Отключить кооп».")
+    if cfg.exists() and not loads_packages(cfg):
         raise ValueError("Resource.cfg does not load packages directly from Packages")
     keys = set().union(*(script_keys(dist / name) for name in names))
     destinations = {mods / "Packages" / name for name in names}

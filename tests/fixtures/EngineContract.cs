@@ -406,6 +406,18 @@ internal static class SyntheticGame
             var queue=new Sims3.Gameplay.ActorSystems.InteractionQueue();
             var entry=new Sims3.Gameplay.Interactions.InteractionInstance();
             if (!queue.Add(entry)) throw new Exception("Default gate changed stock behavior");
+            int calls=0;
+            var alarm=new Sims3.Gameplay.Utilities.AlarmManager { Callback=delegate { calls++; } };
+            alarm.Simulate();
+            if(calls!=1 || !entry.RunInteraction()) throw new Exception("Inactive callbacks blocked game startup");
+            gate.GetField("Alarm").SetValue(null,new Predicate<object>(o => false));
+            gate.GetField("Execute").SetValue(null,new Predicate<object>(o => false));
+            alarm.Simulate();
+            if(calls!=1 || entry.RunInteraction()) throw new Exception("Guest callbacks bypassed");
+            gate.GetField("Alarm").SetValue(null,null);
+            gate.GetField("Execute").SetValue(null,null);
+            alarm.Simulate();
+            if(calls!=2 || !entry.RunInteraction()) throw new Exception("Cleared callbacks still blocked game");
             gate.GetField("Queue").SetValue(null,new Predicate<object>(o => false));
             if (queue.Add(entry) || queue.InteractionList.Count != 1) throw new Exception("Queue gate failed");
             var household=new Sims3.Gameplay.CAS.Household { FamilyFunds=100 };
@@ -452,8 +464,8 @@ internal static class SyntheticGame
         // The fixture uses desktop CLR's moving collector; pin only its IPC test
         // array so stress allocation tests exercise presentation, not GC relocation.
         var mailboxPin=System.Runtime.InteropServices.GCHandle.Alloc(Sims3Coop.Coop.Mailbox,System.Runtime.InteropServices.GCHandleType.Pinned);
-        var exportPin=System.Runtime.InteropServices.GCHandle.Alloc(Sims3Coop.Coop.ExportFrame,System.Runtime.InteropServices.GCHandleType.Pinned);
-        var importPin=System.Runtime.InteropServices.GCHandle.Alloc(Sims3Coop.Coop.ImportFrame,System.Runtime.InteropServices.GCHandleType.Pinned);
+        var exportPin=new System.Runtime.InteropServices.GCHandle();
+        var importPin=new System.Runtime.InteropServices.GCHandle();
         for (int tick = 0; tick < 240; tick++)
         {
             Thread.Sleep(250);
@@ -589,6 +601,11 @@ internal static class SyntheticGame
                 }
             }
             if (Sims3.SimIFace.Simulator.Tasks.Count > 0) Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
+            if (!exportPin.IsAllocated && Sims3Coop.Coop.ExportFrame != null)
+            {
+                exportPin=System.Runtime.InteropServices.GCHandle.Alloc(Sims3Coop.Coop.ExportFrame,System.Runtime.InteropServices.GCHandleType.Pinned);
+                importPin=System.Runtime.InteropServices.GCHandle.Alloc(Sims3Coop.Coop.ImportFrame,System.Runtime.InteropServices.GCHandleType.Pinned);
+            }
             Console.WriteLine("REPORT|" + two.Position.x.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" +
                 remote.FamilyFunds + "|" + two.Autonomy.Disabled);
             Console.WriteLine("DETAIL|"+one.InteractionQueue.InteractionList.Count+"|"+lamp.Position.x.ToString(System.Globalization.CultureInfo.InvariantCulture)+"|"+lamp.IsOn+"|"+Sims3.SimIFace.Animation.Calls+"|"+Sims3.SimIFace.SacsProxy.Calls);
@@ -597,7 +614,8 @@ internal static class SyntheticGame
         }
         GC.KeepAlive(one);
         mailboxPin.Free();
-        exportPin.Free(); importPin.Free();
+        if (exportPin.IsAllocated) exportPin.Free();
+        if (importPin.IsAllocated) importPin.Free();
     }
 
     private static void StartupSelfTest()
@@ -613,7 +631,9 @@ internal static class SyntheticGame
         if(Sims3.UI.UIManager.TaskCount!=0) throw new Exception("Bridge blocks the household activation UI");
         Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
         if(Sims3.UI.UIManager.TaskCount!=0) throw new Exception("Recurring bridge blocks the household activation UI");
-        string info=StartupRpc("info", "", 2);
+        string info=StartupRpc("info", "frames", 2);
+        if(Sims3Coop.Coop.ExportFrame!=null || Sims3Coop.Coop.ImportFrame!=null || !info.Contains("frames=paged"))
+            throw new Exception("Large frames allocated before selecting a household");
         if(!info.Contains("phase=select-household") || !info.Contains("animation_mirror=deferred"))
             throw new Exception("No usable pre-household diagnostics: "+info);
         foreach(string role in new string[]{"host","guest"})
@@ -626,6 +646,16 @@ internal static class SyntheticGame
         Sims3.Gameplay.CAS.Household.ActiveHousehold=new Sims3.Gameplay.CAS.Household { HouseholdId=101,Name="Startup" };
         if(!StartupRpc("info", "", 10).Contains("animation_mirror=boundary-stream"))
             throw new Exception("Presentation adapters did not install after household selection");
+        if(Sims3Coop.Coop.ExportFrame!=null || Sims3Coop.Coop.ImportFrame!=null)
+            throw new Exception("Ordinary diagnostics allocated large buffers");
+        if(!StartupRpc("info","frames",20).Contains("frames=ready"))
+            throw new Exception("Could not negotiate optional frames");
+        byte[] output=Sims3Coop.Coop.ExportFrame, input=Sims3Coop.Coop.ImportFrame;
+        if(output.Length!=8388672 || input.Length!=8388672 || output[0]==0 || input[0]==0)
+            throw new Exception("Incomplete frame pair");
+        StartupRpc("info","frames",22);
+        if(Sims3Coop.Coop.ExportFrame!=output || Sims3Coop.Coop.ImportFrame!=input)
+            throw new Exception("Reconnection replaced live frames");
         if(Object.ReferenceEquals(sacs,Sims3.SimIFace.SacsProxy.Current) || Object.ReferenceEquals(animation,Sims3.SimIFace.Animation.Current))
             throw new Exception("Expected both presentation adapters to be installed");
         StartupRpc("role", "host", 12);
@@ -636,7 +666,8 @@ internal static class SyntheticGame
             throw new Exception("Failed checkpoint changed the active save name");
         Sims3.SimIFace.World.Quit();
         while(Sims3.SimIFace.Simulator.Tasks.Count>0) Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
-        if(BitConverter.ToInt32(Sims3Coop.Coop.Mailbox,40)!=0 || Sims3Coop.Coop.ExportFrame[0]!=0 || Sims3Coop.Coop.ImportFrame[0]!=0)
+        if(BitConverter.ToInt32(Sims3Coop.Coop.Mailbox,40)!=0 || output[0]!=0 || input[0]!=0 ||
+           Sims3Coop.Coop.ExportFrame!=null || Sims3Coop.Coop.ImportFrame!=null)
             throw new Exception("World quit left a live IPC endpoint");
         // A pending task from an earlier generation must not spawn a second pump.
         Sims3.SimIFace.World.Loaded();

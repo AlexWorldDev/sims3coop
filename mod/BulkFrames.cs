@@ -6,15 +6,33 @@ namespace Sims3Coop
     public static partial class Coop
     {
         private const int BulkCapacity = 8 * 1024 * 1024;
-        public static readonly byte[] ExportFrame = new byte[64 + BulkCapacity];
-        public static readonly byte[] ImportFrame = new byte[64 + BulkCapacity];
+        public static byte[] ExportFrame, ImportFrame;
         private static uint sBulkSequence;
 
-        private static void ResetBulk()
+        private static void ReleaseBulk()
         {
-            InitBulk(ExportFrame, "S3COOP_OUT_730F134B9C2D4B359181A");
-            InitBulk(ImportFrame, "S3COOP_IN__730F134B9C2D4B359181A");
+            if (ExportFrame != null) Array.Clear(ExportFrame, 0, 64);
+            if (ImportFrame != null) Array.Clear(ImportFrame, 0, 64);
+            ExportFrame = ImportFrame = null;
             sBulkSequence = 0;
+        }
+
+        private static void PrepareBulk()
+        {
+            if (ExportFrame != null) return;
+            // Nothing large is allocated at menu or world load. Publish only a
+            // complete pair. The small paged mailbox remains available on failure.
+            byte[] output, input;
+            try
+            {
+                output = new byte[64 + BulkCapacity];
+                input = new byte[64 + BulkCapacity];
+            }
+            catch (OutOfMemoryException) { return; }
+            InitBulk(output, "S3COOP_OUT_730F134B9C2D4B359181A");
+            InitBulk(input, "S3COOP_IN__730F134B9C2D4B359181A");
+            ExportFrame = output;
+            ImportFrame = input;
         }
 
         private static void InitBulk(byte[] buffer, string magic)
@@ -31,6 +49,7 @@ namespace Sims3Coop
 
         private static string PublishBulk(string text)
         {
+            if (ExportFrame == null) throw new InvalidOperationException("Bulk transfer not initialized");
             byte[] data = Encoding.UTF8.GetBytes(text);
             if (data.Length > BulkCapacity) throw new InvalidOperationException("Bulk capture exceeds capacity");
             sBulkSequence = unchecked(sBulkSequence + 2); if (sBulkSequence == 0) sBulkSequence = 2;
@@ -43,6 +62,7 @@ namespace Sims3Coop
 
         private static string ReadBulk(uint expected)
         {
+            if (ImportFrame == null) throw new InvalidOperationException("Bulk transfer not initialized");
             uint before = BitConverter.ToUInt32(ImportFrame, 40);
             int length = BitConverter.ToInt32(ImportFrame, 44);
             if (before == 0 || (before & 1) != 0 || before != expected || length < 0 || length > BulkCapacity || BitConverter.ToInt64(ImportFrame, 48) != sEpoch)

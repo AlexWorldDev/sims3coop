@@ -91,6 +91,23 @@ class NativeRPC:
         self.seq = old[0] + 2 if old else 2
         self.lock = asyncio.Lock()
 
+    async def prepare_frames(self):
+        """Negotiate optional large frames once, before joining the network."""
+        if self.memory.supports_bulk:
+            return
+        if self.household == "0":
+            raise ProtocolError("Сначала выберите семью и дождитесь режима жизни")
+        info = await self.call("info", ["frames"])
+        if "frames=ready" not in info.split("\t"):
+            return  # Keep the paged transport for constrained runtimes.
+        self.memory.locate()
+        current = read_slot(self.memory, OUTBOUND)
+        if not current:
+            raise ProtocolError("native mailbox unavailable after frame preparation")
+        state = parse_state(current[1])
+        if state["epoch"] != self.epoch or state["household"] != self.household:
+            raise ProtocolError("world or household changed during frame preparation")
+
     async def call(self, operation, parts=(), *, request=None, timeout=10):
         async with self.lock:
             request = request or secrets.token_hex(16)

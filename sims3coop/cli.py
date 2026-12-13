@@ -277,6 +277,7 @@ def main(argv=None):
                 if args.command == "native-info":
                     print(asyncio.run(NativeRPC(memory).call("info")))
                 else:
+                    asyncio.run(NativeRPC(memory).prepare_frames())
                     from .authoritative_client import AuthoritativeClient, run_host, run_native_guest
                     client = None
                     async def save_or_copy():

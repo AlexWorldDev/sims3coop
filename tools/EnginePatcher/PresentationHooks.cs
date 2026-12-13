@@ -66,12 +66,14 @@ internal static partial class Program
         var invoke = (MethodReference)original.Operand;
         var target = Instruction.Create(original.OpCode, invoke);
         var end = Instruction.Create(OpCodes.Nop);
-        var prefix = new List<Instruction> { Instruction.Create(OpCodes.Call, Gate(module, hook, name)),
+        var gate = Gate(module, hook, name);
+        var prefix = new List<Instruction> { Instruction.Create(OpCodes.Brfalse, target),
+            Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Call, gate),
             Instruction.Create(OpCodes.Brtrue, target), Instruction.Create(OpCodes.Pop) };
         if (invoke.ReturnType.MetadataType == MetadataType.Boolean) prefix.Add(Instruction.Create(OpCodes.Ldc_I4_0));
         prefix.Add(Instruction.Create(OpCodes.Br, end)); prefix.Add(target); prefix.Add(end);
         // Preserve branch and exception-handler targets that point at the old call.
-        original.OpCode = OpCodes.Dup; original.Operand = null;
+        original.OpCode = OpCodes.Ldsfld; original.Operand = hook.Fields.Single(f => f.Name == name);
         var cursor = original;
         foreach (var step in prefix) { method.Body.GetILProcessor().InsertAfter(cursor, step); cursor = step; }
         method.Body.MaxStackSize += 1;
@@ -88,8 +90,9 @@ internal static partial class Program
         invoke.Parameters.Add(new ParameterDefinition(input));
         var callback = new FieldDefinition(name, FieldAttributes.Public | FieldAttributes.Static, converter); hook.Fields.Add(callback);
         var first = target.Body.Instructions[0];
-        var steps = new List<Instruction> { Instruction.Create(OpCodes.Ldsfld, callback), Instruction.Create(OpCodes.Brfalse, first),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, Gate(module, hook, "Hud")), Instruction.Create(OpCodes.Brfalse, first),
+        var resume = Instruction.Create(OpCodes.Nop);
+        var steps = new List<Instruction> { Instruction.Create(OpCodes.Ldsfld, callback), Instruction.Create(OpCodes.Brfalse, resume),
+            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, Gate(module, hook, "Hud")), Instruction.Create(OpCodes.Brfalse, resume),
             Instruction.Create(OpCodes.Ldsfld, callback) };
         if (target.Parameters.Count == 0) steps.Add(Instruction.Create(OpCodes.Ldarg_0));
         else
@@ -100,6 +103,7 @@ internal static partial class Program
         steps.Add(Instruction.Create(OpCodes.Callvirt, invoke));
         steps.Add(Instruction.Create(target.ReturnType.IsValueType ? OpCodes.Unbox_Any : OpCodes.Castclass, target.ReturnType));
         steps.Add(Instruction.Create(OpCodes.Ret));
+        steps.Add(resume);
         foreach (var step in steps) target.Body.GetILProcessor().InsertBefore(first, step);
         target.Body.MaxStackSize = Math.Max(2, target.Body.MaxStackSize);
     }

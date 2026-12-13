@@ -8,7 +8,7 @@ import tempfile
 import threading
 import unittest
 
-from sims3coop.native import NativeHost
+from sims3coop.native import NativeHost, NativeRPC
 from sims3coop.presentation import NativeGuest
 from sims3coop.protocol import ProtocolError
 
@@ -63,6 +63,8 @@ class NativeGuestTests(unittest.TestCase):
             logs.get(timeout=10)
             memory = GameMemory(process.pid)
             memory.locate(); self.memories.append(memory)
+            self.assertFalse(memory.supports_bulk)
+            asyncio.run(NativeRPC(memory).prepare_frames())
             self.assertTrue(memory.supports_bulk, "native fixture must exercise the complete frame IPC path")
 
     def cleanup(self):

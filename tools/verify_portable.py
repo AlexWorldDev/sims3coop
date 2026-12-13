@@ -130,10 +130,13 @@ def verify(root, name="Sims3Coop.exe"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--recovery", action="store_true")
+    variant = parser.add_mutually_exclusive_group()
+    variant.add_argument("--recovery", action="store_true")
+    variant.add_argument("--startup", action="store_true")
     args = parser.parse_args()
     if not __debug__ or sys.platform != "win32":
         raise RuntimeError("Use Windows Python without -O")
     (ROOT / "local").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "local") as tmp:
-        verify(Path(tmp), "Sims3Coop-Recovery.exe" if args.recovery else "Sims3Coop.exe")
+        verify(Path(tmp), "Sims3Coop-Startup.exe" if args.startup else
+               "Sims3Coop-Recovery.exe" if args.recovery else "Sims3Coop.exe")

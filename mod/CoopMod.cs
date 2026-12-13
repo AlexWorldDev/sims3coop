@@ -55,7 +55,7 @@ namespace Sims3Coop
             sEpoch = DateTime.UtcNow.Ticks;
             ResetNative();
             LoadObjectIdentities();
-            ResetBulk();
+            ReleaseBulk();
             Buffer.BlockCopy(BitConverter.GetBytes(sEpoch), 0, Mailbox, 48, 8);
             sTick = sOutSeq = sInSeq = sMissing = 0;
             sLastCommand = DateTime.MinValue;
@@ -73,8 +73,7 @@ namespace Sims3Coop
                 ForgetObjectIdentities();
                 // Invalidate all IPC headers, including an already attached companion.
                 Array.Clear(Mailbox, 0, Mailbox.Length);
-                Array.Clear(ExportFrame, 0, 64);
-                Array.Clear(ImportFrame, 0, 64);
+                ReleaseBulk();
             }
         }
 
@@ -99,7 +98,11 @@ namespace Sims3Coop
                 {
                     sTick++;
                     PutInt(40, sTick);
-                    BulkInt(ExportFrame, 56, sTick); BulkInt(ImportFrame, 56, sTick);
+                    if (ExportFrame != null)
+                    {
+                        BulkInt(ExportFrame, 56, sTick);
+                        BulkInt(ImportFrame, 56, sTick);
+                    }
                     Household own = Household.ActiveHousehold;
                     ApplyIncoming(own);
                     if (own == null) { Release(); Publish(Capture(null)); return; }

@@ -7,6 +7,7 @@ import shutil
 import tempfile
 
 from .kit import ENGINE, SCRIPT, digest
+from .install import PROBE, loads_packages, probe_bytes
 from .paths import RESOURCES
 
 
@@ -25,14 +26,28 @@ def _backup(profile):
     return Path(tempfile.mkdtemp(prefix="Sims3Coop-backup-", dir=profile))
 
 
+def install_probe(saves):
+    profile = profile_for(saves)
+    mods = profile / "Mods"
+    packages = mods / "Packages"
+    cfg = mods / "Resource.cfg"
+    if not packages.is_dir() or packages.resolve() != packages or not cfg.is_file() or not loads_packages(cfg):
+        raise ValueError("Проверьте Mods, Resource.cfg и папку Packages.")
+    if any(p.is_file() for p in mods.rglob("*.package")):
+        raise ValueError("Контрольный тест требует пустой папки Mods без других .package. Оставьте Resource.cfg.")
+    target = packages / PROBE
+    with target.open("xb") as stream:
+        stream.write(probe_bytes())
+
+
 def disable_coop(saves):
     profile = profile_for(saves)
     packages = profile / "Mods/Packages"
-    targets = [packages / name for name in (SCRIPT, ENGINE) if (packages / name).is_file()]
+    targets = [packages / name for name in (SCRIPT, ENGINE, PROBE) if (packages / name).is_file()]
     if not targets:
         raise ValueError("В Mods\\Packages нет штатных пакетов коопа. Проверьте путь Saves и отчёт.")
     cache = profile / "scriptCache.package"
-    if cache.is_file():
+    if cache.is_file() and any(p.name != PROBE for p in targets):
         targets.append(cache)
     for path in targets:
         if path.resolve() != path or path.is_symlink():
@@ -89,10 +104,14 @@ def _header(path):
 def report(saves, game_bin=None):
     """Only allowlisted fields, never log filenames, raw lines, paths or dumps."""
     profile = profile_for(saves)
-    lines = ["Sims3Coop 0.5 | Диагностика запуска"]
+    lines = ["Sims3Coop 0.5 | Диагностика запуска", "Файлы на момент проверки"]
     hashes = RESOURCES / "kit/hashes.json"
     expected = json.loads(_header(hashes)) if hashes.is_file() else {}
     mods = profile / "Mods"
+    cfg = mods / "Resource.cfg"
+    lines.append("Resource.cfg Packages/*.package — " + ("да" if cfg.is_file() and loads_packages(cfg) else "нет"))
+    if (mods / "Packages" / PROBE).is_file():
+        lines.append("Контрольный пакет установлен")
     for name in (SCRIPT, ENGINE):
         path = mods / "Packages" / name
         state = "нет"
@@ -102,7 +121,7 @@ def report(saves, game_bin=None):
                 state = "совпадает с EXE" if digest(path) == expected[name] else "отличается от EXE"
         lines.append(f"{name} — {state}")
     other = [p for p in mods.rglob("*.package") if p.is_file() and
-             p not in (mods / "Packages" / SCRIPT, mods / "Packages" / ENGINE)]
+             p not in (mods / "Packages" / SCRIPT, mods / "Packages" / ENGINE, mods / "Packages" / PROBE)]
     lines.append(f"Других пакетов в Mods — {len(other)}, из них с именем Sims3Coop — "
                  f"{sum(p.name.lower().startswith('sims3coop') for p in other)}")
     lines.append("scriptCache.package — " + ("есть" if (profile / "scriptCache.package").is_file() else "нет"))
@@ -129,6 +148,11 @@ def report(saves, game_bin=None):
                                    "TS3Patch.asi") if (folder / name).is_file()]
         if extra:
             lines.append("Game\\Bin — " + ", ".join(extra))
+        for name in ("TS3W.exe", "ddraw.dll", "TS3Patch.asi", "TS3Patch.txt",
+                     "GraphicsCards.sgr", "GraphicsRules.sgr"):
+            path = folder / name
+            if path.is_file() and not path.is_symlink() and path.stat().st_size <= 64 * 1024**2:
+                lines.append(name + " SHA256/12 — " + digest(path)[:12])
     options = _header(profile / "Options.ini")
     for key in ("fullscreen", "resolution", "advancedrendering", "edgesmoothing"):
         field(options, key, rf"^[ \t]*{key}[ \t]*=[ \t]*([0-9][0-9 \t]*)")
@@ -140,11 +164,13 @@ def report(saves, game_bin=None):
     crash = max((p for p in profile.glob("xcpt*.txt") if p.is_file() and not p.is_symlink()),
                 key=lambda p: p.stat().st_mtime, default=None)
     if crash:
+        lines.append("Последний записанный сбой может относиться к другому запуску")
         lines.append("Последний xcpt — " + datetime.fromtimestamp(crash.stat().st_mtime).strftime("%Y-%m-%d %H:%M"))
         text = _header(crash)
         for key in ("Available physical memory", "Free virtual memory", "Total virtual memory"):
             field(text, key, rf"^{key}:[ \t]*(\d+ *Mb)")
-        field(text, "Ошибка", r"^type:[ \t]*(0x[0-9a-f]+)")
+        field(text, "Ошибка", r"^type:[ \t]*(0x[0-9a-f]+|[a-z][a-z0-9_]{2,47})\b")
+        field(text, "Адрес в модуле", r'^address:[^"\r\n]*"[^"\r\n]+":(0x[0-9a-f]+:0x[0-9a-f]+)')
         field(text, "Модуль", r'^address:[^"\r\n]*"(?:[^"\r\n]*[\\/])?([a-z0-9_.-]+\.(?:dll|exe))"')
     else:
         lines.append("Отчётов xcpt*.txt нет")

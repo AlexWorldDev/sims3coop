@@ -5,7 +5,9 @@ from unittest.mock import Mock, patch
 
 from sims3coop.kit import ENGINE, SCRIPT
 from sims3coop.launcher import require_closed_game
-from sims3coop.recovery import disable_coop, profile_for, report, set_windowed
+from sims3coop.recovery import disable_coop, install_probe, profile_for, report, set_windowed
+from sims3coop.install import PROBE, script_keys
+from third_party.sims3_mcp.dbpf import TYPE_XML, Package
 
 
 class RecoveryTests(unittest.TestCase):
@@ -52,6 +54,27 @@ class RecoveryTests(unittest.TestCase):
             disable_coop(self.saves)
         for name in (SCRIPT, ENGINE):
             self.assertEqual((self.packages / name).read_bytes(), name.encode())
+        self.assertEqual(self.cache.read_bytes(), b"cache")
+
+    def test_control_package_contains_no_script_and_leaves_existing_cache(self):
+        cfg = self.packages.parent / "Resource.cfg"
+        cfg.write_text("Priority 500\nPackedFile Packages/*.package\n")
+        with self.assertRaises(ValueError):
+            install_probe(self.saves)
+        for path in self.packages.iterdir():
+            path.unlink()
+        install_probe(self.saves)
+        target = self.packages / PROBE
+        package = Package(str(target))
+        self.assertFalse(script_keys(target))
+        self.assertEqual(len(package.entries), 1)
+        self.assertEqual(len(package.find(TYPE_XML)), 1)
+        self.assertIn("Контрольный пакет установлен", report(self.saves))
+        with self.assertRaises(ValueError):
+            install_probe(self.saves)
+        backup = disable_coop(self.saves)
+        self.assertTrue((backup / PROBE).is_file())
+        self.assertFalse(target.exists())
         self.assertEqual(self.cache.read_bytes(), b"cache")
 
     def test_wrong_profile_and_malformed_settings(self):
@@ -110,3 +133,14 @@ class RecoveryTests(unittest.TestCase):
         self.assertIn("Неверный заголовок gameplay.package", text)
         self.assertNotIn("simcore.package", text)
         self.assertIn("scriptCache.package — есть", text)
+
+    def test_compare_pc_fingerprints_and_read_named_exception(self):
+        (self.root / "TS3Patch.asi").write_bytes(b"fixture")
+        (self.root / "xcpt-PRIVATE.txt").write_text(
+            'type: ACCESS_VIOLATION reading address 0x00000014\n'
+            'address: 0x1234 "C:\\PRIVATE\\TS3W.exe":0x0001:0x001eb091\n')
+        text = report(self.saves, self.root)
+        self.assertIn("ACCESS_VIOLATION", text)
+        self.assertIn("0x0001:0x001eb091", text)
+        self.assertIn("TS3Patch.asi SHA256/12", text)
+        self.assertNotIn("PRIVATE", text)
