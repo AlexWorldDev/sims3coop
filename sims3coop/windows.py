@@ -51,6 +51,8 @@ class GameMemory:
             raise game_access_error(pid, C.WinError(C.get_last_error()))
         self.base = None
         self.bulk_bases = {}
+        self.epoch = None
+        self.last_recovery = float("-inf")
         try:
             path, size = C.create_unicode_buffer(32768), W.DWORD(32768)
             if not self.api.QueryFullProcessImageNameW(self.handle, 0, path, C.byref(size)):
@@ -123,8 +125,11 @@ class GameMemory:
             try:
                 header = self._read_at(candidate, 64)
                 if header.startswith(MAGIC) and header[40:56] != heartbeat:
-                    self.base = candidate
                     epoch = struct.unpack_from("<q", header, 48)[0]
+                    if self.epoch is not None and epoch != self.epoch:
+                        continue
+                    self.epoch = epoch
+                    self.base = candidate
                     for kind, address, old in frames:
                         try:
                             current = self._read_at(address, bulk.HEADER)
@@ -140,9 +145,22 @@ class GameMemory:
         raise OSError("Live co-op mailbox not found. Load a household with the mod installed")
 
     def _guard(self):
-        if self.base is None or self._read_at(self.base, len(MAGIC)) != MAGIC:
-            self.base = None
-            raise OSError("Game mailbox moved; reconnect to scan again")
+        if self.base is not None:
+            try:
+                header = self._read_at(self.base, 56)
+                if (header.startswith(MAGIC) and struct.unpack_from("<II", header, 32) == (1, TOTAL)
+                        and struct.unpack_from("<q", header, 48)[0] == self.epoch):
+                    return
+            except OSError:
+                pass
+        self._recover()
+
+    def _recover(self):
+        self.base = None
+        if self.epoch is None or time.monotonic() - self.last_recovery < 5:
+            raise OSError("Канал игры недоступен. Поставьте игру на паузу и подключитесь заново.")
+        self.locate()
+        self.last_recovery = time.monotonic()
 
     def read(self, offset, length):
         self._guard()
@@ -181,9 +199,16 @@ class _BulkRegion:
         self.owner._guard()
         address = self.owner.bulk_bases.get(self.kind)
         marker = bulk.EXPORT_MAGIC if self.kind == "export" else bulk.IMPORT_MAGIC
-        if address is None or not bulk.header_matches(self.owner._read_at(address, bulk.HEADER), marker, self.epoch):
-            raise OSError("Bulk frame array moved; reconnect to scan again")
-        return address
+        for attempt in range(2):
+            try:
+                if address is not None and bulk.header_matches(self.owner._read_at(address, bulk.HEADER), marker, self.epoch):
+                    return address
+            except OSError:
+                pass
+            if not attempt:
+                self.owner._recover()
+                address = self.owner.bulk_bases.get(self.kind)
+        raise OSError("Канал кадров недоступен. Подключитесь заново.")
 
     def read(self, offset, length):
         if offset < 0 or length < 0 or offset + length > bulk.TOTAL:

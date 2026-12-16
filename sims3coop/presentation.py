@@ -80,6 +80,45 @@ def baseline_world_bindings(host, local, tolerance=0.01):
         return result
 
     host_groups, local_groups = groups(host_objects, hp), groups(local_objects, lp)
+    host_bags = {c["owner"]: c["items"] for c in host.get("containers", [])}
+    local_bags = {c["owner"]: c["items"] for c in local.get("containers", [])}
+
+    def bind_ingredients(group, peers, owner, local_owner):
+        # Inventory transforms are transient. Prefer persistent bindings and
+        # surviving native IDs. Only use inventory order for regenerated IDs
+        # when both complete inventories have aligned slots and known anchors.
+        if not peers or len(group) != len(peers):
+            return False
+        left, right = host_bags[owner], local_bags.get(local_owner, [])
+        pairs = {}
+        for oid in group:
+            if oid in mapping:
+                pairs[oid] = mapping[oid]
+            elif oid in peers and oid not in used:
+                pairs[oid] = oid
+        if len(pairs) == len(group) - 1 and len(peers - set(pairs.values())) == 1:
+            pairs[next(iter(group - pairs.keys()))] = next(iter(peers - set(pairs.values())))
+        if len(pairs) != len(group):
+            if len(left) != len(right):
+                return False
+            for a, b in zip(left, right):
+                known = pairs.get(a, mapping.get(a, a if a in local_objects else None))
+                if (known is not None and known != b) or (a in group) != (b in peers):
+                    return False
+                if a in group:
+                    pairs[a] = b
+                elif known is None:
+                    return False
+        if set(pairs.values()) != peers:
+            return False
+        for a, b in pairs.items():
+            if (b in used and mapping.get(a) != b or
+                    host_objects[a].get("state") != local_objects[b].get("state")):
+                return False
+        mapping.update(pairs)
+        used.update(peers)
+        return True
+
     for hid in depth_order:
         if hid not in host_objects or hid in mapping:
             continue
@@ -95,6 +134,12 @@ def baseline_world_bindings(host, local, tolerance=0.01):
         if obj.get("class") and hid.startswith("o:") and hid[2:].isdigit():
             group = host_groups[group_key(obj, placement)]
             peers = local_groups.get(group_key(obj, expected))
+            if (placement and placement["kind"] == "inventory" and
+                    obj["class"] == "Sims3.Gameplay.Objects.FoodObjects.Ingredient"):
+                if bind_ingredients(group, peers, placement["owner"], expected["owner"]):
+                    continue
+                raise ProtocolError(f"ingredient inventory differs: owner={expected['owner']}, "
+                                    f"host={len(group)}, guest={len(peers or ())}, item={hid}")
             if group == peers and all(
                     oid.startswith("o:") and oid[2:].isdigit() and
                     (mapping.get(oid) == oid if oid in mapping else oid not in used) and
