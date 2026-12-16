@@ -94,6 +94,8 @@ class NativeRPC:
         old = read_slot(memory, INBOUND)
         self.seq = old[0] + 2 if old else 2
         self.lock = asyncio.Lock()
+        self.failure = None
+        self.observed = set()
 
     async def prepare_frames(self):
         """Negotiate optional large frames once, before joining the network."""
@@ -114,6 +116,14 @@ class NativeRPC:
 
     async def call(self, operation, parts=(), *, request=None, timeout=None):
         async with self.lock:
+            if self.failure:
+                # Cleanup must not overwrite an outstanding game command.
+                raise TimeoutError(self.failure)
+            stage = operation + (".frames" if operation == "info" and parts else "")
+            first = stage not in self.observed and operation in LARGE_RPC | {"info", "role", "guest_pause", "mirror_status"}
+            if first:
+                self.observed.add(stage)
+                logging.getLogger("sims3coop").info("Подключение · %s", stage)
             if timeout is None:
                 timeout = 60 if operation in LARGE_RPC else 10
             request = request or secrets.token_hex(16)
@@ -145,6 +155,10 @@ class NativeRPC:
                         if len(result) == 3 and result[0] == request:
                             if result[1] != "ok":
                                 raise ProtocolError("native operation failed: " + un64(result[2]))
+                            if first:
+                                logging.getLogger("sims3coop").info("Готово · %s · %.2f с", stage, time.monotonic()-started)
+                                if operation in LARGE_RPC and hasattr(self.memory, "report_space"):
+                                    self.memory.report_space(stage)
                             return result[2]
                 now = time.monotonic()
                 if not warned and now - started >= 5:
@@ -168,9 +182,12 @@ class NativeRPC:
                         deadline = max(deadline, time.monotonic() + 5)
                 await asyncio.sleep(0.03)
             # Do not silently mint a different request ID and repeat a side effect.
-            raise TimeoutError(f"Нет ответа игры · операция {operation} · {time.monotonic()-started:.1f} с · "
-                               f"обновлений {updates} · без обновлений {time.monotonic()-progress:.1f} с · "
-                               f"поиск канала {int(scanned)} · результат неизвестен · {request}")
+            self.failure = (f"Нет ответа игры · операция {stage} · {time.monotonic()-started:.1f} с · "
+                            f"обновлений {updates} · без обновлений {time.monotonic()-progress:.1f} с · "
+                            f"поиск канала {int(scanned)} · результат неизвестен · {request}")
+            if hasattr(self.memory, "report_space"):
+                self.memory.report_space("таймаут")
+            raise TimeoutError(self.failure)
 
 
 def dormant_props(world):

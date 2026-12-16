@@ -6,6 +6,7 @@ or game offsets. Windows x64 Python is required. GC relocation triggers a rescan
 import ctypes as C
 from ctypes import wintypes as W
 import os
+import logging
 import struct
 import time
 
@@ -73,6 +74,25 @@ class GameMemory:
         if not self.api.ReadProcessMemory(self.handle, address, buffer, length, C.byref(done)) or done.value != length:
             raise OSError("Could not read game memory; the game may have closed")
         return buffer.raw
+
+    def report_space(self, stage):
+        # Query region sizes only, without copying memory or logging addresses.
+        cursor, free, largest = 0x10000, 0, 0
+        while cursor < 2**32:
+            info = MEMORY_BASIC_INFORMATION()
+            if not self.api.VirtualQueryEx(self.handle, cursor, C.byref(info), C.sizeof(info)):
+                break
+            end = min(2**32, int(info.BaseAddress or cursor) + info.RegionSize)
+            if end <= cursor:
+                break
+            if info.State == 0x10000:
+                free += end - cursor
+                largest = max(largest, end - cursor)
+            cursor = end
+        if cursor >= 0x80000000:
+            logging.getLogger("sims3coop").info(
+                "TS3W · %s · свободно адресного пространства %d МБ · крупнейший блок %d МБ",
+                stage, free // 1048576, largest // 1048576)
 
     def locate(self):
         candidates = []

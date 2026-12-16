@@ -45,6 +45,9 @@ class RPCProgressTests(unittest.IsolatedAsyncioTestCase):
     async def test_no_blind_replay_on_timeout(self):
         with self.assertRaisesRegex(TimeoutError, "role.*10.0.*request"):
             await self.rpc.call("role", request="request")
+        for cleanup in ("guest_pause", "speed", "role"):
+            with self.assertRaisesRegex(TimeoutError, "role.*10.0.*request"):
+                await self.rpc.call(cleanup)
         self.write.assert_called_once()
 
     async def test_save_timeout_keeps_explicit_limit_and_never_rescans(self):

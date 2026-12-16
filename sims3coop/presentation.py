@@ -231,7 +231,13 @@ class NativeGuest:
             raise ProtocolError("guest contains a different host world; reload its checkpoint")
         self.native_revision = int(status[1])
         if not previous_epoch:
-            local = await self.backend.capture()
+            # The mod allows incremental enumeration before switching to guest.
+            self.backend.sliced_catalog = ("catalog=sliced-v1" in info.split("\t") and
+                                           getattr(self.rpc.memory, "supports_bulk", False))
+            try:
+                local = await self.backend.capture()
+            finally:
+                self.backend.sliced_catalog = False
             ahead = local["clock"]["ticks"] - world["clock"]["ticks"]
             if ahead > 75:
                 raise ProtocolError(f"Гость опережает хоста на {ahead} игровых тиков. "
