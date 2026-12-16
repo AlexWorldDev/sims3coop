@@ -64,8 +64,25 @@ class NativeGuestTests(unittest.TestCase):
             memory = GameMemory(process.pid)
             memory.locate(); self.memories.append(memory)
             self.assertFalse(memory.supports_bulk)
+            memory.prefer_pages = self._testMethodName == "test_paged_pair_without_large_buffers"
             asyncio.run(NativeRPC(memory).prepare_frames())
-            self.assertTrue(memory.supports_bulk, "native fixture must exercise the complete frame IPC path")
+            self.assertEqual(memory.supports_bulk, not memory.prefer_pages)
+
+    def test_paged_pair_without_large_buffers(self):
+        async def scenario():
+            host = NativeHost(self.memories[0], self.root / "saves")
+            self.assertIn("binding=pages-v1", await host.initialize())
+            self.assertTrue(host.sliced_catalog)
+            guest = NativeGuest(self.memories[1])
+            for revision in (1, 2):
+                world = await host.capture()
+                await guest.apply(world, revision)
+                self.assertEqual(guest.native_revision, revision)
+                self.assertTrue(guest._object_delta)
+                for endpoint in (host, guest):
+                    self.assertTrue(endpoint.rpc.memory.acknowledged(endpoint.rpc.seq - 2))
+                    self.assertFalse(endpoint.rpc.memory.supports_bulk)
+        asyncio.run(scenario())
 
     def cleanup(self):
         for memory in self.memories:

@@ -46,7 +46,13 @@ namespace Sims3Coop
                     if (Sims3.Gameplay.Gameflow.CurrentGameSpeed == Sims3.SimIFace.Gameflow.GameSpeed.Pause) throw;
                 }
                 string text = done ? sCatalogOutput.ToString() : NativeCapture();
-                string sequence = PublishBulk(text);
+                string sequence;
+                if (ExportFrame == null)
+                {
+                    sNativeCapture = text;
+                    sequence = text.Length.ToString(Inv);
+                }
+                else sequence = PublishBulk(text);
                 sNativeReply = sCatalogRequest + "\tok\t" + sequence;
             }
             catch (Exception ex)

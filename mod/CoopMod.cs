@@ -194,6 +194,7 @@ namespace Sims3Coop
             if (fields.Length > 0 && fields[0] == "NATIVE")
             {
                 sInSeq = seq;
+                PutInt(44, seq);
                 HandleNative(fields);
                 return;
             }

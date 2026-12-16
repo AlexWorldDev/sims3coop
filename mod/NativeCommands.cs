@@ -64,7 +64,7 @@ namespace Sims3Coop
             StopCatalog();
             // Read-only diagnostics can still inspect the stock queue after
             // disconnect, just like catalog_bulk. Role changes cancel the scan.
-            if (fields[3] == "catalog_sliced" && (sNativeRole == "host" || sNativeRole == "off") && ExportFrame != null &&
+            if (fields[3] == "catalog_sliced" && (sNativeRole == "host" || sNativeRole == "off") &&
                 Household.ActiveHousehold != null)
             {
                 sNativeReply = null;
@@ -157,7 +157,7 @@ namespace Sims3Coop
                 if (Household.ActiveHousehold != null && p.Length == 1 && p[0] == "frames")
                     PrepareBulk();
                 return "backend-v5\tgo_here,interact,cancel,menu,move_object,save\tcatalog=sliced-v1\tinput_gate=" + (GateAvailable() ? "installed" : "missing") +
-                    (ExportFrame != null ? "\tframes=ready\tbinding=bulk-v1\tobject_delta=v1" : "\tframes=paged") +
+                    (ExportFrame != null ? "\tframes=ready\tbinding=bulk-v1\tobject_delta=v1" : "\tframes=paged\tbinding=pages-v1\tobject_delta=pages-v1") +
                     "\tobject_mirror=transforms-scalars-lifecycle\tcontainers=inventory-slot\tanimation_mirror=" +
                     (Household.ActiveHousehold == null ? "deferred" : InstallBoundaries() ? "boundary-stream" : "missing") +
                     "\thud_queue=display-cancel\tmenus=variants-picker-objects\tworld_gate=alarm-dispatch-execution-motive-partial\tnative_role=" + sNativeRole +

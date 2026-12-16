@@ -222,7 +222,9 @@ class NativeGuest:
         if "presentation" not in world:
             raise ProtocolError("server omitted the required presentation history")
         info = await self.rpc.call("info")
-        self._object_delta = "object_delta=v1" in info and getattr(self.rpc.memory, "supports_bulk", False)
+        pages = "binding=pages-v1" in info.split("\t")
+        self._object_delta = ("object_delta=v1" in info and getattr(self.rpc.memory, "supports_bulk", False)
+                              or pages and "object_delta=pages-v1" in info.split("\t"))
         if "input_gate=installed" not in info or "animation_mirror=boundary-stream" not in info or "containers=inventory-slot" not in info:
             raise ProtocolError("guest requires the patched engine and generated presentation adapters")
         status = (await self.rpc.call("mirror_status")).split("\t")
@@ -233,7 +235,7 @@ class NativeGuest:
         if not previous_epoch:
             # The mod allows incremental enumeration before switching to guest.
             self.backend.sliced_catalog = ("catalog=sliced-v1" in info.split("\t") and
-                                           getattr(self.rpc.memory, "supports_bulk", False))
+                                           (pages or getattr(self.rpc.memory, "supports_bulk", False)))
             try:
                 local = await self.backend.capture()
             finally:
@@ -243,9 +245,15 @@ class NativeGuest:
                 raise ProtocolError(f"Гость опережает хоста на {ahead} игровых тиков. "
                                     "Перезагрузите общую копию на обоих ПК без сохранения и оставьте игру на паузе.")
             bindings = baseline_world_bindings(world, local)
-            if getattr(self.rpc.memory, "supports_bulk", False) and "binding=bulk-v1" in info:
+            if pages or (getattr(self.rpc.memory, "supports_bulk", False) and "binding=bulk-v1" in info):
                 table = "".join(f"{host_id}\t{local_id}\n" for host_id, local_id in bindings.items())
-                sequence = self.rpc.memory.write_bulk(self.rpc.epoch, table)
+                if pages:
+                    await self.rpc.call("mirror_bind_begin")
+                    for offset in range(0, len(table), 8000):
+                        await self.rpc.call("mirror_bind_part", [offset, b64(table[offset:offset+8000])])
+                    sequence = "pages"
+                else:
+                    sequence = self.rpc.memory.write_bulk(self.rpc.epoch, table)
                 count = await self.rpc.call("mirror_bind_bulk", [sequence, len(bindings)])
                 if int(count) != len(bindings):
                     raise ProtocolError("incomplete guest object bindings")
@@ -285,9 +293,12 @@ class NativeGuest:
                 parts.extend([self.native_revision, len(current)])
             applied = int(await self.rpc.call("mirror_delta" if changed is not None else "mirror_bulk", parts))
         else:
-            await self.rpc.call("mirror_begin", [world["epoch"], transaction])
-            for offset in range(0, len(frame), 4000):
-                await self.rpc.call("mirror_part", [offset, b64(frame[offset:offset + 4000])])
+            parts = [world["epoch"], transaction]
+            if changed is not None:
+                parts.extend([self.native_revision, len(current)])
+            await self.rpc.call("mirror_begin", parts)
+            for offset in range(0, len(frame), 8000):
+                await self.rpc.call("mirror_part", [offset, b64(frame[offset:offset + 8000])])
             applied = int(await self.rpc.call("mirror_commit"))
         if applied != transaction:
             raise ProtocolError("native mirror did not commit requested revision")

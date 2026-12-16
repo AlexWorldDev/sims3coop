@@ -103,7 +103,11 @@ class NativeRPC:
             return
         if self.household == "0":
             raise ProtocolError("Сначала выберите семью и дождитесь режима жизни")
-        info = await self.call("info", ["frames"])
+        if getattr(self.memory, "prefer_pages", False) is True:
+            logging.getLogger("sims3coop").info("Мало непрерывной памяти · обмен частями без запроса двух буферов по 8 МБ")
+            info = await self.call("info")
+        else:
+            info = await self.call("info", ["frames"])
         if "frames=ready" not in info.split("\t"):
             return  # Keep the paged transport for constrained runtimes.
         self.memory.locate()
@@ -139,7 +143,8 @@ class NativeRPC:
             deadline = started + timeout
             previous = None
             updates = 0
-            scanned = warned = False
+            scanned = warned = retried = False
+            ack = None
             while time.monotonic() < deadline:
                 item = read_slot(self.memory, OUTBOUND)
                 if item:
@@ -161,6 +166,15 @@ class NativeRPC:
                                     self.memory.report_space(stage)
                             return result[2]
                 now = time.monotonic()
+                if updates >= 8 and not retried and operation == "info" and hasattr(self.memory, "acknowledged"):
+                    ack = self.memory.acknowledged(sent)
+                    if ack is False and read_slot(self.memory, INBOUND) == (sent, message):
+                        # The pump is alive but skipped this sequence. Only
+                        # repeat the idempotent handshake, keeping its ID.
+                        sent = self.seq
+                        self.seq += 2
+                        write_slot(self.memory, INBOUND, sent, message)
+                        retried = True
                 if not warned and now - started >= 5:
                     logging.getLogger("sims3coop").warning(
                         "Жду ответ игры · %s · обновлений %d · лимит %s с", operation, updates, timeout)
@@ -182,7 +196,10 @@ class NativeRPC:
                         deadline = max(deadline, time.monotonic() + 5)
                 await asyncio.sleep(0.03)
             # Do not silently mint a different request ID and repeat a side effect.
+            if hasattr(self.memory, "acknowledged"):
+                ack = self.memory.acknowledged(sent)
             self.failure = (f"Нет ответа игры · операция {stage} · {time.monotonic()-started:.1f} с · "
+                            f"скрипт принял {ack} · повтор {int(retried)} · "
                             f"обновлений {updates} · без обновлений {time.monotonic()-progress:.1f} с · "
                             f"поиск канала {int(scanned)} · результат неизвестен · {request}")
             if hasattr(self.memory, "report_space"):
@@ -230,7 +247,8 @@ class NativeHost:
 
     async def initialize(self):
         info = await self.rpc.call("info")
-        self.sliced_catalog = "catalog=sliced-v1" in info.split("\t") and getattr(self.rpc.memory, "supports_bulk", False)
+        self.sliced_catalog = "catalog=sliced-v1" in info.split("\t") and (
+            getattr(self.rpc.memory, "supports_bulk", False) or "binding=pages-v1" in info.split("\t"))
         self.capabilities = list(type(self).capabilities)
         if "animation_mirror=boundary-stream" in info:
             self.capabilities.append("presentation-sacs-v1")
@@ -244,7 +262,7 @@ class NativeHost:
             operation = "catalog_sliced" if self.sliced_catalog else "catalog_bulk"
             sequence = int(await self.rpc.call(operation))
             return self.decode_catalog(self.rpc.memory.read_bulk(self.rpc.epoch, sequence))
-        length = int(await self.rpc.call("catalog"))
+        length = int(await self.rpc.call("catalog_sliced" if self.sliced_catalog else "catalog"))
         if not 0 <= length <= 8 * 1024**2:
             raise ProtocolError("native capture too large")
         pieces = []

@@ -42,6 +42,25 @@ class RPCProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.write.call_count, 2)
         self.assertEqual(*self.write.call_args_list)
 
+    async def test_live_pump_skipped_handshake_uses_new_sequence_once(self):
+        self.active, self.finish = True, 9
+        self.memory.acknowledged.return_value = False
+        def slot(memory, offset):
+            if offset == INBOUND:
+                return self.write.call_args.args[2:]
+            return self.read(memory, offset)
+        with patch("sims3coop.native.read_slot", slot):
+            await self.rpc.call("info", request="request")
+        first, second = self.write.call_args_list
+        self.assertEqual(first.args[3], second.args[3])
+        self.assertEqual(first.args[2]+2, second.args[2])
+
+    async def test_acknowledged_handshake_never_replayed(self):
+        self.active, self.finish = True, 9
+        self.memory.acknowledged.return_value = True
+        await self.rpc.call("info", request="request")
+        self.write.assert_called_once()
+
     async def test_no_blind_replay_on_timeout(self):
         with self.assertRaisesRegex(TimeoutError, "role.*10.0.*request"):
             await self.rpc.call("role", request="request")

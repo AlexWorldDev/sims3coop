@@ -77,7 +77,7 @@ class GameMemory:
 
     def report_space(self, stage):
         # Query region sizes only, without copying memory or logging addresses.
-        cursor, free, largest = 0x10000, 0, 0
+        cursor, free, largest, slots = 0x10000, 0, 0, 0
         while cursor < 2**32:
             info = MEMORY_BASIC_INFORMATION()
             if not self.api.VirtualQueryEx(self.handle, cursor, C.byref(info), C.sizeof(info)):
@@ -88,11 +88,16 @@ class GameMemory:
             if info.State == 0x10000:
                 free += end - cursor
                 largest = max(largest, end - cursor)
+                slots += (end - cursor) // bulk.TOTAL
             cursor = end
         if cursor >= 0x80000000:
             logging.getLogger("sims3coop").info(
-                "TS3W · %s · свободно адресного пространства %d МБ · крупнейший блок %d МБ",
-                stage, free // 1048576, largest // 1048576)
+                "TS3W · %s · свободно адресного пространства %d МБ · крупнейший блок %d КБ",
+                stage, free // 1048576, largest // 1024)
+            self.prefer_pages = slots < 2
+
+    def acknowledged(self, sequence):
+        return struct.unpack("<I", self.read(44, 4))[0] == sequence
 
     def locate(self):
         candidates = []

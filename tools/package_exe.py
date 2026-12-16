@@ -41,6 +41,7 @@ def build():
     variant.add_argument("--guard", action="store_true", help="Check save structure and isolate guest checkpoints")
     variant.add_argument("--join", action="store_true", help="Inventory matching and mailbox recovery")
     variant.add_argument("--rpc", action="store_true", help="Extended world sync and stalled mailbox diagnostics")
+    variant.add_argument("--pages", action="store_true", help="Paged sync for fragmented game memory")
     parser.add_argument("--runtime", default="9.0.17")
     parser.add_argument("--dotnet-home", type=Path, default=Path(os.environ["ProgramFiles"]) / "dotnet")
     args = parser.parse_args()
@@ -93,7 +94,8 @@ def build():
                         "--add-data", f"{ROOT / 'docs/first-session.md'};docs",
                         str(ROOT / "tools/portable.py")], check=True, cwd=ROOT)
         exe = stage / "Sims3Coop.exe"
-        target = out / ("Sims3Coop-RPC.exe" if args.rpc else
+        target = out / ("Sims3Coop-Pages.exe" if args.pages else
+                        "Sims3Coop-RPC.exe" if args.rpc else
                         "Sims3Coop-Join.exe" if args.join else
                         "Sims3Coop-Guard.exe" if args.guard else
                         "Sims3Coop-Match.exe" if args.match else

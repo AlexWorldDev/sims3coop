@@ -76,7 +76,14 @@ namespace Sims3Coop
         {
             if (sNativeRole != "off" || sMirrorEpoch != null || p.Length != 2)
                 throw new InvalidOperationException("Bind only before entering the guest world");
-            string text = ReadBulk(uint.Parse(p[0], Inv));
+            string text;
+            if (p[0] == "pages")
+            {
+                if (sMirrorBuffer == null) throw new InvalidOperationException("Missing binding pages");
+                text = sMirrorBuffer.ToString();
+                sMirrorBuffer = null;
+            }
+            else text = ReadBulk(uint.Parse(p[0], Inv));
             int count = int.Parse(p[1], Inv);
             if (count < 0 || count > 32768) throw new InvalidOperationException("Invalid binding count");
             Dictionary<string, GameObject> aliases = new Dictionary<string, GameObject>();
@@ -123,8 +130,26 @@ namespace Sims3Coop
             if (Different(forward, obj.ForwardVector)) obj.SetForward(forward);
         }
 
+        private static string AppendMirrorPart(string[] p)
+        {
+            if (sMirrorBuffer == null || p.Length != 2 || int.Parse(p[0], Inv) != sMirrorBuffer.Length)
+                throw new InvalidOperationException("Mirror part offset mismatch");
+            string part = Encoding.UTF8.GetString(Convert.FromBase64String(p[1]));
+            if (sMirrorBuffer.Length + part.Length > 8 * 1024 * 1024)
+                throw new InvalidOperationException("Mirror frame too large");
+            sMirrorBuffer.Append(part);
+            return sMirrorBuffer.Length.ToString(Inv);
+        }
+
         private static string MirrorOperation(string op, string[] p)
         {
+            if (op == "mirror_bind_begin" || op == "mirror_bind_part")
+            {
+                if (sNativeRole != "off" || sMirrorEpoch != null)
+                    throw new InvalidOperationException("Bind only before entering the guest world");
+                if (op == "mirror_bind_begin") { sMirrorBuffer = new StringBuilder(); return "begun"; }
+                return AppendMirrorPart(p);
+            }
             if (op == "mirror_bind_bulk") return BindCatalog(p);
             if (op == "mirror_status") return B64(sMirrorEpoch ?? "") + "\t" + sMirrorRevision.ToString(Inv);
             if (op == "bind")
@@ -153,17 +178,12 @@ namespace Sims3Coop
                 if (sMirrorEpoch != null && sMirrorEpoch != p[0]) throw new InvalidOperationException("Host world changed; reload common checkpoint");
                 sMirrorEpoch = p[0]; sPendingRevision = long.Parse(p[1], Inv);
                 if (sPendingRevision < sMirrorRevision) throw new InvalidOperationException("Mirror revision moved backwards");
-                sObjectDelta = false; sMirrorBuffer = new StringBuilder(); return "begun";
+                if (p.Length != 2 && (p.Length != 4 || sMirrorRevision == 0 ||
+                    long.Parse(p[2], Inv) != sMirrorRevision || int.Parse(p[3], Inv) != MirrorManaged.Count))
+                    throw new InvalidOperationException("Stale paged object delta");
+                sObjectDelta = p.Length == 4; sMirrorBuffer = new StringBuilder(); return "begun";
             }
-            if (op == "mirror_part")
-            {
-                if (sMirrorBuffer == null) throw new InvalidOperationException("Mirror transaction not started");
-                int offset = int.Parse(p[0], Inv);
-                if (offset != sMirrorBuffer.Length) throw new InvalidOperationException("Mirror part offset mismatch");
-                sMirrorBuffer.Append(Encoding.UTF8.GetString(Convert.FromBase64String(p[1])));
-                if (sMirrorBuffer.Length > 8 * 1024 * 1024) throw new InvalidOperationException("Mirror frame too large");
-                return sMirrorBuffer.Length.ToString(Inv);
-            }
+            if (op == "mirror_part") return AppendMirrorPart(p);
             if (op != "mirror_commit" || sMirrorBuffer == null) throw new InvalidOperationException("Invalid mirror operation");
             if (sPendingRevision == sMirrorRevision) { sMirrorBuffer = null; return sMirrorRevision.ToString(Inv); }
             string[] lines = sMirrorBuffer.ToString().Split('\n');

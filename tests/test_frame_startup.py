@@ -6,6 +6,15 @@ from sims3coop.protocol import ProtocolError
 
 
 class FrameStartupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fragmented_space_skips_large_allocations(self):
+        with patch("sims3coop.native.read_slot", return_value=(2, "STATE|123|1|101|500|Test||0")):
+            memory = Mock(supports_bulk=False, prefer_pages=True)
+            rpc = NativeRPC(memory)
+            rpc.call = AsyncMock(return_value="frames=paged")
+            await rpc.prepare_frames()
+            rpc.call.assert_awaited_once_with("info")
+            memory.locate.assert_not_called()
+
     async def test_host_negotiates_slicing_without_changing_legacy_bulk(self):
         state = (2, "STATE|123|1|101|500|Test||0")
         for info, operation in (("backend-v5\tframes=ready", "catalog_bulk"),
