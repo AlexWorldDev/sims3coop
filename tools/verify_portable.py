@@ -67,7 +67,7 @@ def verify(root, name="Sims3Coop.exe"):
     assert "PASS:" in demo
     game = root / "offline-sample/Game/Bin"
     fixture(game)
-    variant = "Sims3Coop-Guard.exe" if exe.name == "Sims3Coop-Join.exe" else exe.name
+    variant = "Sims3Coop-Guard.exe" if exe.name in ("Sims3Coop-Join.exe", "Sims3Coop-RPC.exe") else exe.name
     if variant in ("Sims3Coop-Easy.exe", "Sims3Coop-Pause.exe", "Sims3Coop-City.exe",
                     "Sims3Coop-Match.exe", "Sims3Coop-Guard.exe"):
         quick = run("quick-demo", "--game-bin", game)
@@ -151,12 +151,14 @@ if __name__ == "__main__":
     variant.add_argument("--match", action="store_true")
     variant.add_argument("--guard", action="store_true")
     variant.add_argument("--join", action="store_true")
+    variant.add_argument("--rpc", action="store_true")
     args = parser.parse_args()
     if not __debug__ or sys.platform != "win32":
         raise RuntimeError("Use Windows Python without -O")
     (ROOT / "local").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "local") as tmp:
-        verify(Path(tmp), "Sims3Coop-Join.exe" if args.join else
+        verify(Path(tmp), "Sims3Coop-RPC.exe" if args.rpc else
+               "Sims3Coop-Join.exe" if args.join else
                "Sims3Coop-Guard.exe" if args.guard else
                "Sims3Coop-Match.exe" if args.match else
                "Sims3Coop-City.exe" if args.city else

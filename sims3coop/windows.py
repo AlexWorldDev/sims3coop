@@ -155,6 +155,17 @@ class GameMemory:
                 pass
         self._recover()
 
+    def refresh_stalled(self):
+        # A long game task can also suspend the heartbeat. Keep the current
+        # channel if no replacement is proven live in the same world.
+        original, frames = self.base, self.bulk_bases
+        try:
+            self.locate()
+        except OSError:
+            self.base, self.bulk_bases = original, frames
+            return False
+        return self.base != original
+
     def _recover(self):
         self.base = None
         if self.epoch is None or time.monotonic() - self.last_recovery < 5:

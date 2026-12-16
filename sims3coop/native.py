@@ -5,6 +5,7 @@ game API and cannot establish compatibility with the actual Sims 3 runtime.
 """
 import asyncio
 import base64
+import logging
 from pathlib import Path
 import secrets
 import time
@@ -14,6 +15,9 @@ from .protocol import ProtocolError
 from .world import validate_world
 
 MOTIVES = ("Hunger", "Energy", "Bladder", "Social", "Hygiene", "Fun")
+LARGE_RPC = {"catalog", "catalog_bulk", "catalog_sliced", "mirror_bind_bulk",
+             "mirror_bulk", "mirror_commit", "mirror_delta"}
+READ_ONLY_RPC = {"info", "mirror_status", "catalog", "catalog_bulk", "catalog_sliced", "page"}
 
 
 def un64(value):
@@ -108,31 +112,65 @@ class NativeRPC:
         if state["epoch"] != self.epoch or state["household"] != self.household:
             raise ProtocolError("world or household changed during frame preparation")
 
-    async def call(self, operation, parts=(), *, request=None, timeout=10):
+    async def call(self, operation, parts=(), *, request=None, timeout=None):
         async with self.lock:
+            if timeout is None:
+                timeout = 60 if operation in LARGE_RPC else 10
             request = request or secrets.token_hex(16)
             payload = "\t".join(str(p) for p in parts)
             if any("\t" in str(p) or "\n" in str(p) for p in parts):
                 raise ProtocolError("invalid native argument delimiter")
             data = base64.b64encode(payload.encode("utf-8")).decode("ascii")
-            write_slot(self.memory, INBOUND, self.seq, f"NATIVE|{self.epoch}|{request}|{operation}|{data}")
+            message = f"NATIVE|{self.epoch}|{request}|{operation}|{data}"
+            sent = self.seq
+            write_slot(self.memory, INBOUND, sent, message)
             self.seq += 2
-            deadline = time.monotonic() + timeout
+            started = progress = time.monotonic()
+            deadline = started + timeout
+            previous = None
+            updates = 0
+            scanned = warned = False
             while time.monotonic() < deadline:
                 item = read_slot(self.memory, OUTBOUND)
                 if item:
                     state = parse_state(item[1])
                     if state["epoch"] != self.epoch:
                         raise ProtocolError("native world changed during RPC")
+                    if previous != item[0]:
+                        if previous is not None:
+                            updates += 1
+                        previous, progress = item[0], time.monotonic()
                     if state["native_reply"]:
                         result = un64(state["native_reply"]).split("\t", 2)
                         if len(result) == 3 and result[0] == request:
                             if result[1] != "ok":
                                 raise ProtocolError("native operation failed: " + un64(result[2]))
                             return result[2]
+                now = time.monotonic()
+                if not warned and now - started >= 5:
+                    logging.getLogger("sims3coop").warning(
+                        "Жду ответ игры · %s · обновлений %d · лимит %s с", operation, updates, timeout)
+                    warned = True
+                # A stale array can retain its magic after a managed heap move.
+                # Probe once; never replay a gameplay effect or a frame write.
+                if (not scanned and timeout >= 10 and operation != "save"
+                        and now - progress >= 4 and hasattr(self.memory, "refresh_stalled")):
+                    scanned = True
+                    if self.memory.refresh_stalled():
+                        live = read_slot(self.memory, OUTBOUND)
+                        if not live or parse_state(live[1])["epoch"] != self.epoch:
+                            raise ProtocolError("world changed during mailbox recovery")
+                        inbox = read_slot(self.memory, INBOUND)
+                        previous_slot = (inbox is not None and inbox[0] == sent - 2 or
+                                         sent == 2 and self.memory.read(INBOUND, 8) == bytes(8))
+                        if operation in READ_ONLY_RPC and previous_slot:
+                            write_slot(self.memory, INBOUND, sent, message)
+                        deadline = max(deadline, time.monotonic() + 5)
                 await asyncio.sleep(0.03)
             # Do not silently mint a different request ID and repeat a side effect.
-            raise TimeoutError("native RPC timed out; outcome unknown for " + request)
+            raise TimeoutError(f"Нет ответа игры · операция {operation} · {time.monotonic()-started:.1f} с · "
+                               f"обновлений {updates} · без обновлений {time.monotonic()-progress:.1f} с · "
+                               f"поиск канала {int(scanned)} · результат неизвестен · {request}")
 
 
 def dormant_props(world):
