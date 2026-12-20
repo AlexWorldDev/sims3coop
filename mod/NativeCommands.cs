@@ -163,7 +163,7 @@ namespace Sims3Coop
                     (ExportFrame != null ? "\tframes=ready\tbinding=bulk-v1\tobject_delta=v1" : "\tframes=paged\tbinding=pages-v1\tobject_delta=pages-v1") +
                     "\tobject_mirror=transforms-scalars-lifecycle\tcontainers=inventory-slot\tanimation_mirror=" +
                     (Household.ActiveHousehold == null ? "deferred" : InstallBoundaries() ? "boundary-stream" : "missing") +
-                    "\thud_queue=display-cancel\tmenus=variants-picker-objects\tworld_gate=alarm-dispatch-execution-motive-partial\tnative_role=" + sNativeRole +
+                    "\tcontrols=combined-v1\thud_queue=display-cancel\tmenus=variants-picker-objects\tworld_gate=alarm-dispatch-execution-motive-partial\tnative_role=" + sNativeRole +
                     "\tphase=" + (Household.ActiveHousehold == null ? "select-household" : "household") + "\tpresentation_fault=" + B64(sVisualFault ?? "");
             }
             if (op == "role")
@@ -190,6 +190,11 @@ namespace Sims3Coop
             }
             if (op == "poll_speed") return sSpeedVote.ToString(Inv);
             if (op == "ack_speed") { if (sSpeedVote == int.Parse(p[0], Inv)) sSpeedVote = -1; return "acked"; }
+            if (op == "poll_controls")
+            {
+                if (sNativeRole != "guest") throw new InvalidOperationException("Guest role required");
+                return sSpeedVote.ToString(Inv) + "\t" + PollGuestInput();
+            }
             if (op == "poll_input") { if (sNativeRole != "guest") throw new InvalidOperationException("Guest role required"); return PollGuestInput(); }
             if (op == "ack_input") { AckGuestInput(long.Parse(p[0], Inv)); return "acked"; }
             if (op == "guest_pause") { PauseLocalClock(); return "paused"; }

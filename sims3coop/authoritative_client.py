@@ -253,6 +253,10 @@ async def run_host(client, engine, folder):
                     if vote is not None:
                         await client.vote_speed(vote)
                         await engine.ack_speed(vote)
+                # Polling the game yields to the network. Handle any click
+                # received during the poll before starting the next scan.
+                if compact_host and client.latest:
+                    view = client.latest
                 if (compact_host and view.get("host_receipt") and gameplay_ready(view) and
                         view["players"] == 1 and not view["commands"] and target_speed == 0 and
                         vote is None and engine.world and engine.world["clock"]["speed"] == 0):
@@ -291,7 +295,18 @@ async def run_host(client, engine, folder):
                 speed = None
             await client.send({"type": "host_world", "world": world, "capabilities": engine.capabilities,
                                "host_receipt": compact_host})
-            await asyncio.sleep(0.25)
+            if compact_host:
+                # Wake for a new click or a speed change, never for a repeat
+                # of the command whose outcome is still in flight.
+                handled = {c["serial"] for c in view["commands"]} if view else set()
+                try:
+                    await client.wait_world(lambda v: v["speed"] != target_speed or
+                                            any(c["serial"] not in handled for c in v["commands"]),
+                                            timeout=0.25)
+                except TimeoutError:
+                    pass
+            else:
+                await asyncio.sleep(0.25)
     finally:
         # A lost connection leaves the authoritative engine paused.
         await resolve(engine.speed(0))
@@ -326,11 +341,15 @@ async def run_native_guest(client, mirror):
             if not gameplay_ready(client.latest):
                 await asyncio.sleep(0.1)
                 continue
-            vote = int(await mirror.rpc.call("poll_speed"))
+            if getattr(mirror, "combined_controls", False) is True:
+                vote, inputs = await mirror.controls()
+            else:
+                vote = int(await mirror.rpc.call("poll_speed"))
+                inputs = await mirror.inputs()
             if vote >= 0:
                 await client.vote_speed(vote)
                 await mirror.rpc.call("ack_speed", [vote])
-            for sequence, action in await mirror.inputs():
+            for sequence, action in inputs:
                 if not gameplay_ready(client.latest):
                     break
                 # Stable across retries/reconnects in the same loaded guest world.

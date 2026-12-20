@@ -46,6 +46,22 @@ class NetworkRoom(unittest.IsolatedAsyncioTestCase):
 
 
 class HostIdleTests(unittest.IsolatedAsyncioTestCase):
+    def test_wake_coalesces_without_displacing_reliable_replies(self):
+        server = AuthoritativeServer.__new__(AuthoritativeServer)
+        queue = asyncio.Queue(maxsize=1)
+        server.update_queues = {"one": queue}
+        server.dirty = set()
+        server.wake("two")
+        self.assertFalse(server.dirty)
+        for _ in range(100):
+            server.wake("one")
+        self.assertIsNone(queue.get_nowait())
+        server.dirty.clear()
+        queue.put_nowait({"type": "accepted"})
+        server.wake("one")
+        self.assertEqual(queue.get_nowait(), {"type": "accepted"})
+        self.assertEqual(server.dirty, {"one"})
+
     async def test_host_frames_delivered_together_remain_connected_and_ordered(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -214,6 +214,7 @@ class NativeGuest:
         self.epoch = None
         self.revision = 0
         self.native_revision = 0
+        self.combined_controls = False
         self._object_delta = False
         self._previous = None
         self._delta_count = 0
@@ -222,6 +223,7 @@ class NativeGuest:
         if "presentation" not in world:
             raise ProtocolError("server omitted the required presentation history")
         info = await self.rpc.call("info")
+        self.combined_controls = "controls=combined-v1" in info.split("\t")
         pages = "binding=pages-v1" in info.split("\t")
         self._object_delta = ("object_delta=v1" in info and getattr(self.rpc.memory, "supports_bulk", False)
                               or pages and "object_delta=pages-v1" in info.split("\t"))
@@ -307,8 +309,16 @@ class NativeGuest:
         self._previous = current, world["containers"], world["attachments"]
         self._delta_count = self._delta_count + 1 if changed is not None else 0
 
+    async def controls(self):
+        vote, payload = (await self.rpc.call("poll_controls")).split("\t", 1)
+        return int(vote), self.decode_inputs(payload)
+
     async def inputs(self):
-        lines = un64(await self.rpc.call("poll_input")).splitlines()
+        return self.decode_inputs(await self.rpc.call("poll_input"))
+
+    @staticmethod
+    def decode_inputs(payload):
+        lines = un64(payload).splitlines()
         result = []
         for line in lines:
             p = line.split("\t")

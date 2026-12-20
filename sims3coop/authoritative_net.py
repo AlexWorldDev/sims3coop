@@ -26,6 +26,17 @@ class AuthoritativeServer:
         self.authority = Authority(self.journal, allow_shared=config.get("allow_shared", False))
         self.store = CheckpointStore(self.folder / "checkpoints", self.journal)
         self.tasks, self.players = set(), {}
+        self.update_queues = {}
+        self.dirty = set()
+
+    def wake(self, player):
+        # A pending reply already wakes the sender. Keep its FIFO order
+        # and coalesce bursts of changes into one fresh authority view.
+        queue = self.update_queues.get(player)
+        if queue is not None:
+            self.dirty.add(player)
+            if queue.empty():
+                queue.put_nowait(None)
 
     async def handle(self, reader, writer):
         task = asyncio.current_task()
@@ -61,6 +72,7 @@ class AuthoritativeServer:
             await channel.send({"type": "welcome", "mode": "host-authoritative-v2", "household": hello["household"],
                                 "compact_world": int(channel.compact_world)})
             LOG.info("Authoritative player %s connected, household %s", player, hello["household"])
+            self.update_queues[player] = replies
             receipt_only = False
 
             async def updates():
@@ -68,7 +80,10 @@ class AuthoritativeServer:
                 while True:
                     # Reliable responses cannot be overwritten by a newer snapshot.
                     while not replies.empty():
-                        await send_message(channel, replies.get_nowait())
+                        reply = replies.get_nowait()
+                        if reply is not None:
+                            await send_message(channel, reply)
+                    self.dirty.discard(player)
                     waiting = player == "two" and self.authority.parked
                     reuse = channel.compact_world and sent_revision == self.authority.revision and bool(sent_revision)
                     view = self.authority.view(player, after, include_world=not (reuse or receipt_only or waiting))
@@ -89,7 +104,11 @@ class AuthoritativeServer:
                             reply = await asyncio.wait_for(replies.get(), remaining)
                         except TimeoutError:
                             break
+                        if reply is None:
+                            break
                         await send_message(channel, reply)
+                        if player in self.dirty:
+                            break
 
             sender = asyncio.create_task(updates())
             last_host_frame = 0
@@ -108,6 +127,8 @@ class AuthoritativeServer:
                     self.authority.publish(player, body["world"], body["capabilities"])
                     receipt_only = body.get("host_receipt") is True
                     last_host_frame = time.monotonic()
+                    if receipt_only:
+                        self.wake("two")
                 elif kind == "host_idle":
                     if not receipt_only:
                         raise ProtocolError("host receipts not negotiated")
@@ -117,15 +138,18 @@ class AuthoritativeServer:
                 elif kind == "intent":
                     try:
                         command = self.authority.submit(player, body["request"], body["epoch"], body["action"])
+                        self.wake("one")
                         replies.put_nowait({"type": "accepted", "command": command})
                     except ProtocolError as exc:
                         replies.put_nowait({"type": "rejected", "request": body.get("request"),
                                              "retryable": isinstance(exc, SessionBusy), "message": str(exc)})
                 elif kind == "outcome":
                     self.authority.outcome(player, body["serial"], body["epoch"], body["status"], body["result"])
+                    self.wake("two")
                 elif kind == "speed":
                     try:
                         self.authority.vote_speed(player, body["speed"])
+                        self.wake("one")
                     except ProtocolError as exc:
                         replies.put_nowait({"type": "rejected", "message": str(exc)})
                 elif kind == "checkpoint":
@@ -204,6 +228,9 @@ class AuthoritativeServer:
             if player:
                 self.authority.detach(player)
                 self.players.pop(player, None)
+                self.update_queues.pop(player, None)
+                self.dirty.discard(player)
+                self.wake("two" if player == "one" else "one")
                 if player == "one" or (self.authority.checkpoint and self.authority.checkpoint["stage"] == "failed"):
                     self.store.abort()
             writer.close()

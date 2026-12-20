@@ -246,6 +246,8 @@ class NativeGuestTests(unittest.TestCase):
             sequence, action = intents[0]
             self.assertEqual(action["actor"], "2001")
             self.assertEqual(action["position"], [4500, 0, 700])
+            self.assertTrue(guest.combined_controls)
+            self.assertEqual((await guest.controls())[1], intents)
             self.assertEqual(int(self.details(1)[1]), 0, "guest action must never enter its local queue")
             result = await host.execute({"serial": 91, "epoch": world["epoch"], "household": "202", "action": action})
             self.assertEqual(result["status"], "completed")
