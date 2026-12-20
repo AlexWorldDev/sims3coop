@@ -738,13 +738,16 @@ internal static class SyntheticGame
             int pumps=1;
             while(fields.Length==8 && pumps<150)
             {
-                if(BitConverter.ToInt32(Sims3Coop.Coop.ExportFrame,40)!=previousFrame)
+                // Streaming invalidates the previous frame before writing any rows.
+                if(BitConverter.ToInt32(Sims3Coop.Coop.ExportFrame,40)!=previousFrame+1)
                     throw new Exception("Partial world published");
                 Sims3.SimIFace.Simulator.Tasks.Dequeue().Action();
                 pumps++;
                 fields=System.Text.Encoding.UTF8.GetString(mailbox,72,BitConverter.ToInt32(mailbox,68)).Split('|');
             }
             if(pumps<2 || pumps>=150) throw new Exception("Unbounded synchronous capture or no progress");
+            if(BitConverter.ToInt32(Sims3Coop.Coop.ExportFrame,40)!=previousFrame+2)
+                throw new Exception("Completed world not committed");
             Console.WriteLine("SLICED:pumps="+pumps);
         }
         if(fields.Length!=9 || fields[0]!="STATE") throw new Exception("RPC did not publish a state/reply: "+state);
