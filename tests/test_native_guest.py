@@ -64,9 +64,38 @@ class NativeGuestTests(unittest.TestCase):
             memory = GameMemory(process.pid)
             memory.locate(); self.memories.append(memory)
             self.assertFalse(memory.supports_bulk)
-            memory.prefer_pages = self._testMethodName == "test_paged_pair_without_large_buffers"
+            memory.allow_blocks = self._testMethodName in ("test_blocks_city", "test_blocks_large_tcp")
+            memory.prefer_pages = memory.allow_blocks or self._testMethodName == "test_paged_pair_without_large_buffers"
             asyncio.run(NativeRPC(memory).prepare_frames())
-            self.assertEqual(memory.supports_bulk, not memory.prefer_pages)
+            self.assertEqual(memory.supports_bulk, memory.allow_blocks or not memory.prefer_pages)
+
+    def test_blocks_large_tcp(self):
+        for i in range(2):
+            self.command(i, "city-burst")
+            while self.logs[i].get(timeout=8) != "OBJECTS:done":
+                pass
+        self.test_intercepted_click_traverses_tcp_and_native_presentation_returns_to_guest()
+
+    def test_blocks_city(self):
+        async def scenario():
+            host = NativeHost(self.memories[0], self.root / "saves")
+            guest = NativeGuest(self.memories[1])
+            for i, memory in enumerate(self.memories):
+                self.assertEqual(len(memory.bulk_bases["export"]), 128)
+                self.command(i, "city-burst")
+                while self.logs[i].get(timeout=8) != "OBJECTS:done":
+                    pass
+            await host.initialize()
+            for revision in range(1, 4):
+                world = await host.capture()
+                self.assertEqual(len(world["objects"]), 12128)
+                await guest.apply(world, revision)
+                self.assertEqual(guest.native_revision, revision)
+            self.assertEqual(guest._delta_count, 2)
+            local = await guest.backend.capture()
+            self.assertEqual({o["id"]: o["identity"] for o in local["objects"]},
+                             {o["id"]: o["identity"] for o in world["objects"]})
+        asyncio.run(scenario())
 
     def test_paged_pair_without_large_buffers(self):
         async def scenario():

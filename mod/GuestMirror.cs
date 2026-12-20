@@ -170,8 +170,7 @@ namespace Sims3Coop
                 string text = ReadBulk(uint.Parse(p[2], Inv));
                 MirrorOperation("mirror_begin", new string[] { p[0], p[1] });
                 sObjectDelta = op == "mirror_delta";
-                sMirrorBuffer = new StringBuilder(text);
-                return MirrorOperation("mirror_commit", new string[0]);
+                return CommitMirror(text);
             }
             if (op == "mirror_begin")
             {
@@ -185,8 +184,13 @@ namespace Sims3Coop
             }
             if (op == "mirror_part") return AppendMirrorPart(p);
             if (op != "mirror_commit" || sMirrorBuffer == null) throw new InvalidOperationException("Invalid mirror operation");
+            return CommitMirror(sMirrorBuffer.ToString());
+        }
+
+        private static string CommitMirror(string text)
+        {
             if (sPendingRevision == sMirrorRevision) { sMirrorBuffer = null; return sMirrorRevision.ToString(Inv); }
-            string[] lines = sMirrorBuffer.ToString().Split('\n');
+            string[] lines = text.Split('\n');
             Dictionary<string, Placement> placements = ParsePlacements(lines);
             Dictionary<string, List<Sims3.UI.Hud.IInteractionInstance>> queues = ParseHudQueues(lines);
             long visualFloor = -1, visualHead = -1;

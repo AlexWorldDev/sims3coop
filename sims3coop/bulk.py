@@ -6,6 +6,26 @@ IMPORT_MAGIC = b"S3COOP_IN__730F134B9C2D4B359181A"
 HEADER = 64
 CAPACITY = 8 * 1024**2
 TOTAL = HEADER + CAPACITY
+BLOCK = 65536
+COUNT = CAPACITY // BLOCK
+
+
+def block_matches(header, magic, epoch, index):
+    return (len(header) == HEADER and header[:32] == magic and 0 <= index < COUNT and
+            struct.unpack_from("<II", header, 32) == (2, CAPACITY) and
+            struct.unpack_from("<q", header, 48)[0] == int(epoch) and
+            struct.unpack_from("<I", header, 60)[0] == index)
+
+
+def block_ranges(offset, size):
+    if offset < 0 or size < 0 or offset + size > CAPACITY:
+        raise ValueError("Invalid block range")
+    while size:
+        index, start = divmod(offset, BLOCK)
+        amount = min(size, BLOCK - start)
+        yield index, HEADER + start, amount
+        offset += amount
+        size -= amount
 
 
 def header_matches(header, magic, epoch):

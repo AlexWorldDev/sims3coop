@@ -280,6 +280,12 @@ async def run_host(client, engine, folder):
                         await client.upload(barrier["id"], path, info)
             if hasattr(engine, "step"):
                 await resolve(engine.step())
+            # A vote or disconnect can arrive while a native command runs.
+            # Apply the latest effective speed before a potentially long scan.
+            if compact_host and client.latest and client.latest["speed"] != speed:
+                target_speed = client.latest["speed"]
+                await resolve(engine.speed(target_speed))
+                speed = target_speed
             world = await resolve(engine.capture())
             if world["clock"]["speed"] != target_speed:
                 speed = None

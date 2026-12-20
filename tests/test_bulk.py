@@ -20,6 +20,45 @@ class BytesFrame:
 
 
 class BulkTests(unittest.TestCase):
+    def test_fragmented_regions_roundtrip_and_refuse_changed_parts(self):
+        class Regions:
+            def __init__(self):
+                self.bulk_bases = {"import": tuple(i * 131072 for i in range(bulk.COUNT))}
+                self.parts = []
+                for i in range(bulk.COUNT):
+                    part = bytearray(bulk.HEADER + bulk.BLOCK)
+                    part[:32] = bulk.IMPORT_MAGIC
+                    struct.pack_into("<II", part, 32, 2, bulk.CAPACITY)
+                    struct.pack_into("<q", part, 48, 42)
+                    struct.pack_into("<I", part, 60, i)
+                    self.parts.append(part)
+
+            def _guard(self):
+                pass
+
+            def _recover(self):
+                raise OSError("moved")
+
+            def _read_at(self, address, length):
+                i, start = divmod(address, 131072)
+                return bytes(self.parts[i][start:start+length])
+
+            def _write_at(self, address, data):
+                i, start = divmod(address, 131072)
+                self.parts[i][start:start+len(data)] = data
+
+        owner = Regions()
+        memory = _BulkRegion(owner, "import", 42)
+        for size in (1, bulk.BLOCK-1, bulk.BLOCK, bulk.BLOCK+1, bulk.CAPACITY):
+            payload = "t" * size
+            seq = bulk.write_frame(memory, 42, payload)
+            self.assertEqual(bulk.read_frame(memory, bulk.IMPORT_MAGIC, 42, seq), payload)
+        struct.pack_into("<I", owner.parts[2], 60, 3)
+        with self.assertRaises(OSError):
+            bulk.write_frame(memory, 42, "A" * (3 * bulk.BLOCK))
+        self.assertEqual(struct.unpack_from("<I", owner.parts[0], 40)[0] % 2, 1)
+        self.assertEqual(owner.parts[2][64], ord("t"))
+
     def test_large_unicode_frame_is_read_in_one_payload_copy(self):
         memory = BytesFrame()
         text = "Семья🌍" * 100000

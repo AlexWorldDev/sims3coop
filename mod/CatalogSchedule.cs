@@ -35,7 +35,17 @@ namespace Sims3Coop
                 {
                     while (sCatalogScan.MoveNext())
                     {
-                        if (++batches >= 48 || DateTime.UtcNow.Ticks - start >= 120000) return;
+                        // Flush complete rows without building a multi-megabyte
+                        // contiguous string. Readers reject the odd sequence
+                        // until the final actor/clock snapshot is committed.
+                        if (ExportFrame != null && sCatalogOutput.Length >= 16384)
+                        {
+                            AppendBulk(sCatalogOutput.ToString());
+                            sCatalogOutput.Length = 0;
+                        }
+                        // Keep the 12 ms frame budget. Only the safety cap for
+                        // coarse timers should limit cheap, cached batches.
+                        if (++batches >= 256 || DateTime.UtcNow.Ticks - start >= 120000) return;
                     }
                     done = true;
                 }
@@ -45,14 +55,18 @@ namespace Sims3Coop
                     // and take one coherent sample before reporting a failure.
                     if (Sims3.Gameplay.Gameflow.CurrentGameSpeed == Sims3.SimIFace.Gameflow.GameSpeed.Pause) throw;
                 }
-                string text = done ? sCatalogOutput.ToString() : NativeCapture();
                 string sequence;
                 if (ExportFrame == null)
                 {
-                    sNativeCapture = text;
-                    sequence = text.Length.ToString(Inv);
+                    sNativeCapture = done ? sCatalogOutput.ToString() : NativeCapture();
+                    sequence = sNativeCapture.Length.ToString(Inv);
                 }
-                else sequence = PublishBulk(text);
+                else if (done)
+                {
+                    AppendBulk(sCatalogOutput.ToString());
+                    sequence = EndBulk();
+                }
+                else sequence = PublishBulk(NativeCapture());
                 sNativeReply = sCatalogRequest + "\tok\t" + sequence;
             }
             catch (Exception ex)

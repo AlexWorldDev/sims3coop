@@ -101,8 +101,7 @@ namespace Sims3Coop
                     PutInt(40, sTick);
                     if (ExportFrame != null)
                     {
-                        BulkInt(ExportFrame, 56, sTick);
-                        BulkInt(ImportFrame, 56, sTick);
+                        FrameHeartbeat();
                     }
                     Household own = Household.ActiveHousehold;
                     PauseOnActivation(own);

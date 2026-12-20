@@ -70,6 +70,7 @@ namespace Sims3Coop
                 sNativeReply = null;
                 sCatalogRequest = request;
                 sCatalogOutput = new StringBuilder();
+                if (ExportFrame != null) BeginBulk();
                 sCatalogScan = ScanCatalog(sCatalogOutput);
                 return;
             }
@@ -156,6 +157,8 @@ namespace Sims3Coop
             {
                 if (Household.ActiveHousehold != null && p.Length == 1 && p[0] == "frames")
                     PrepareBulk();
+                if (Household.ActiveHousehold != null && p.Length == 1 && p[0] == "blocks")
+                    PrepareBlocks();
                 return "backend-v5\tgo_here,interact,cancel,menu,move_object,save\tcatalog=sliced-v1\tinput_gate=" + (GateAvailable() ? "installed" : "missing") +
                     (ExportFrame != null ? "\tframes=ready\tbinding=bulk-v1\tobject_delta=v1" : "\tframes=paged\tbinding=pages-v1\tobject_delta=pages-v1") +
                     "\tobject_mirror=transforms-scalars-lifecycle\tcontainers=inventory-slot\tanimation_mirror=" +
@@ -351,7 +354,11 @@ namespace Sims3Coop
                 CaptureObjectScalars(output, obj);
                 if (output.Length > 8 * 1024 * 1024) throw new InvalidOperationException("Native world snapshot too large");
             }
-            foreach (string line in containment.Rows) output.Append(line).Append('\n');
+            foreach (string line in containment.Rows)
+            {
+                output.Append(line).Append('\n');
+                if (++work % 64 == 0) yield return 0;
+            }
             // Sample actors, queues, clock and presentation together at publication.
             CaptureActors(output);
             CapturePresentation(output);

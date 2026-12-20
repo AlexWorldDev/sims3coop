@@ -555,9 +555,9 @@ internal static class SyntheticGame
                     proxy.SetActor(driver,7,lamp.ObjectId); proxy.SetParam(driver,8,"test"); proxy.EnterState(driver,7,9);
                     Sims3.SimIFace.Animation.Current.PlayAnimation(lamp.ObjectId,0,new Sims3.SimIFace.ResourceKey(99,88,0),1,false);
                 }
-                if(command=="object-burst")
+                if(command=="object-burst" || command=="city-burst")
                 {
-                    for(int i=0;i<2000;i++) Sims3.Gameplay.Queries.All.Add(new Sims3.Gameplay.Abstracts.GameObject {
+                    for(int i=0;i<(command=="city-burst"?12127:2000);i++) Sims3.Gameplay.Queries.All.Add(new Sims3.Gameplay.Abstracts.GameObject {
                         ObjectId=new Sims3.SimIFace.ObjectGuid((ulong)(20000+i)), Resource=lamp.Resource,
                         LotCurrent=lamp.LotCurrent, Position=new Sims3.SimIFace.Vector3(2600+i,0,500), IsOn=true });
                     Console.WriteLine("OBJECTS:done");

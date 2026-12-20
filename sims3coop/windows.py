@@ -77,7 +77,7 @@ class GameMemory:
 
     def report_space(self, stage):
         # Query region sizes only, without copying memory or logging addresses.
-        cursor, free, largest, slots = 0x10000, 0, 0, 0
+        cursor, free, largest, slots, blocks = 0x10000, 0, 0, 0, 0
         while cursor < 2**32:
             info = MEMORY_BASIC_INFORMATION()
             if not self.api.VirtualQueryEx(self.handle, cursor, C.byref(info), C.sizeof(info)):
@@ -89,12 +89,14 @@ class GameMemory:
                 free += end - cursor
                 largest = max(largest, end - cursor)
                 slots += (end - cursor) // bulk.TOTAL
+                blocks += (end - cursor) // (bulk.BLOCK + 65536)
             cursor = end
         if cursor >= 0x80000000:
             logging.getLogger("sims3coop").info(
                 "TS3W · %s · свободно адресного пространства %d МБ · крупнейший блок %d КБ",
                 stage, free // 1048576, largest // 1024)
             self.prefer_pages = slots < 2
+            self.allow_blocks = blocks >= 2 * bulk.COUNT
 
     def acknowledged(self, sequence):
         return struct.unpack("<I", self.read(44, 4))[0] == sequence
@@ -134,7 +136,7 @@ class GameMemory:
                                 candidate = cursor + hit
                                 try:
                                     header = self._read_at(candidate, bulk.HEADER)
-                                    if header[:32] == marker and struct.unpack_from("<II", header, 32) == (1, bulk.CAPACITY):
+                                    if header[:32] == marker and struct.unpack_from("<II", header, 32) in ((1, bulk.CAPACITY), (2, bulk.CAPACITY)):
                                         frames.append((kind, candidate, header))
                                 except OSError:
                                     pass
@@ -155,14 +157,25 @@ class GameMemory:
                         continue
                     self.epoch = epoch
                     self.base = candidate
+                    blocks = {"export": {}, "import": {}}
+                    duplicate = False
                     for kind, address, old in frames:
                         try:
                             current = self._read_at(address, bulk.HEADER)
                             marker = bulk.EXPORT_MAGIC if kind == "export" else bulk.IMPORT_MAGIC
-                            if bulk.header_matches(current, marker, epoch) and old[56:60] != current[56:60]:
+                            if old[56:60] == current[56:60] or old[:40] != current[:40] or old[48:56] != current[48:56]:
+                                continue
+                            index = struct.unpack_from("<I", current, 60)[0]
+                            if bulk.block_matches(current, marker, epoch, index) and old[60:] == current[60:]:
+                                if blocks[kind].setdefault(index, address) != address:
+                                    duplicate = True
+                            elif bulk.header_matches(current, marker, epoch):
                                 self.bulk_bases[kind] = address
                         except OSError:
                             pass
+                    if not duplicate and all(len(group) == bulk.COUNT for group in blocks.values()):
+                        self.bulk_bases = {kind: tuple(group[i] for i in range(bulk.COUNT))
+                                           for kind, group in blocks.items()}
                     return
             except OSError:
                 pass
@@ -230,14 +243,25 @@ class GameMemory:
 class _BulkRegion:
     def __init__(self, owner, kind, epoch):
         self.owner, self.kind, self.epoch = owner, kind, epoch
+        self.segmented = None
 
-    def guard(self):
+    def guard(self, index=0):
         self.owner._guard()
         address = self.owner.bulk_bases.get(self.kind)
         marker = bulk.EXPORT_MAGIC if self.kind == "export" else bulk.IMPORT_MAGIC
         for attempt in range(2):
             try:
-                if address is not None and bulk.header_matches(self.owner._read_at(address, bulk.HEADER), marker, self.epoch):
+                if address is not None:
+                    segmented = isinstance(address, tuple)
+                    if self.segmented is None:
+                        self.segmented = segmented
+                    elif self.segmented != segmented:
+                        break
+                if isinstance(address, tuple):
+                    part = address[index]
+                    if bulk.block_matches(self.owner._read_at(part, bulk.HEADER), marker, self.epoch, index):
+                        return part
+                elif address is not None and bulk.header_matches(self.owner._read_at(address, bulk.HEADER), marker, self.epoch):
                     return address
             except OSError:
                 pass
@@ -249,10 +273,27 @@ class _BulkRegion:
     def read(self, offset, length):
         if offset < 0 or length < 0 or offset + length > bulk.TOTAL:
             raise ValueError("Out-of-bounds bulk read")
-        return self.owner._read_at(self.guard() + offset, length)
+        base = self.guard()
+        if isinstance(self.owner.bulk_bases[self.kind], tuple):
+            if offset == 0 and length == bulk.HEADER:
+                header = self.owner._read_at(base, length)
+                marker = bulk.EXPORT_MAGIC if self.kind == "export" else bulk.IMPORT_MAGIC
+                if not bulk.block_matches(header, marker, self.epoch, 0):
+                    raise OSError("Block header changed")
+                return header[:32] + struct.pack("<I", 1) + header[36:]
+            return b"".join(self.owner._read_at(self.guard(i) + start, n)
+                            for i, start, n in bulk.block_ranges(offset - bulk.HEADER, length))
+        return self.owner._read_at(base + offset, length)
 
     def write(self, offset, data):
         if self.kind != "import" or not ((40 <= offset and offset + len(data) <= 48) or
                                           (bulk.HEADER <= offset and offset + len(data) <= bulk.TOTAL)):
             raise ValueError("Writes are only allowed in the inbound frame payload and sequence lock")
-        self.owner._write_at(self.guard() + offset, data)
+        base = self.guard()
+        if offset >= bulk.HEADER and isinstance(self.owner.bulk_bases[self.kind], tuple):
+            pos = 0
+            for i, start, n in bulk.block_ranges(offset - bulk.HEADER, len(data)):
+                self.owner._write_at(self.guard(i) + start, data[pos:pos+n])
+                pos += n
+            return
+        self.owner._write_at(base + offset, data)

@@ -104,13 +104,19 @@ class NativeRPC:
         if self.household == "0":
             raise ProtocolError("Сначала выберите семью и дождитесь режима жизни")
         if getattr(self.memory, "prefer_pages", False) is True:
-            logging.getLogger("sims3coop").info("Мало непрерывной памяти · обмен частями без запроса двух буферов по 8 МБ")
-            info = await self.call("info")
+            if getattr(self.memory, "allow_blocks", False) is True:
+                logging.getLogger("sims3coop").info("Обмен блоками по 64 КБ")
+                info = await self.call("info", ["blocks"])
+            else:
+                logging.getLogger("sims3coop").info("Мало непрерывной памяти · обмен частями без запроса двух буферов по 8 МБ")
+                info = await self.call("info")
         else:
             info = await self.call("info", ["frames"])
         if "frames=ready" not in info.split("\t"):
             return  # Keep the paged transport for constrained runtimes.
         self.memory.locate()
+        if getattr(self.memory, "supports_bulk", None) is False:
+            raise ProtocolError("Игра подготовила буферы, но часть недоступна. Повторите подключение на паузе.")
         current = read_slot(self.memory, OUTBOUND)
         if not current:
             raise ProtocolError("native mailbox unavailable after frame preparation")
@@ -123,7 +129,7 @@ class NativeRPC:
             if self.failure:
                 # Cleanup must not overwrite an outstanding game command.
                 raise TimeoutError(self.failure)
-            stage = operation + (".frames" if operation == "info" and parts else "")
+            stage = operation + ("." + str(parts[0]) if operation == "info" and parts else "")
             first = stage not in self.observed and operation in LARGE_RPC | {"info", "role", "guest_pause", "mirror_status"}
             if first:
                 self.observed.add(stage)
