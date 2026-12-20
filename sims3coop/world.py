@@ -101,7 +101,7 @@ def validate_world(source):
             text(interaction.get("definition"), 512, "interaction definition")
             if interaction.get("stage") not in ("queued", "running", "completed", "failed", "cancelled"):
                 raise ProtocolError("invalid interaction stage")
-            for flag in ("hidden", "nested", "cancellable"):
+            for flag in ("hidden", "nested", "cancellable", "autonomous"):
                 if flag in interaction and type(interaction[flag]) is not bool:
                     raise ProtocolError("invalid HUD flag")
             progress = interaction.get("progress", -1)

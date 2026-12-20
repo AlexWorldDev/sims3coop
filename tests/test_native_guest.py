@@ -76,6 +76,37 @@ class NativeGuestTests(unittest.TestCase):
                 pass
         self.test_intercepted_click_traverses_tcp_and_native_presentation_returns_to_guest()
 
+    def test_autonomous_neighbor_and_vehicle_transform(self):
+        async def scenario():
+            for i in range(2):
+                self.command(i, "neighborhood")
+            await asyncio.sleep(0.5)
+            host = NativeHost(self.memories[0], self.root / "saves")
+            guest = NativeGuest(self.memories[1])
+            await host.initialize()
+            await guest.apply(await host.capture(), 1)
+            self.command(0, "auto-drive")
+            await asyncio.sleep(0.5)
+            world = await host.capture()
+            neighbor = next(s for s in world["sims"] if s["id"] == "3001")
+            self.assertTrue(neighbor["queue"][0]["autonomous"])
+            self.assertEqual(neighbor["queue"][0]["stage"], "running")
+            await guest.apply(world, 2)
+            self.command(1, "hud-auto")
+            local = await guest.backend.capture()
+            mirrored = next(s for s in local["sims"] if s["id"] == "3001")
+            self.assertEqual(mirrored["position"], [64, 0, 51])
+            self.assertFalse(mirrored["queue"])
+            car = next(o for o in local["objects"] if o["class"] == "FixtureVehicle")
+            self.assertEqual(car["position"], [64, 0, 50])
+            self.assertFalse(await guest.inputs())
+            while True:
+                line = self.logs[1].get(timeout=5)
+                if line.startswith("AUTO:"):
+                    self.assertEqual(line, "AUTO:True")
+                    break
+        asyncio.run(scenario())
+
     def test_blocks_city(self):
         async def scenario():
             host = NativeHost(self.memories[0], self.root / "saves")

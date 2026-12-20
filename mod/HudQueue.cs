@@ -57,8 +57,9 @@ namespace Sims3Coop
             {
                 if (!line.StartsWith("Q\t")) continue;
                 string[] f = line.Split('\t');
-                if (f.Length != 12 || !queues.ContainsKey(f[1])) throw new InvalidOperationException("Missing HUD queue metadata");
+                if ((f.Length != 12 && f.Length != 13) || !queues.ContainsKey(f[1])) throw new InvalidOperationException("Missing HUD queue metadata");
                 HudItem item = new HudItem();
+                item.IsAutonomous = f.Length == 13 && f[12] == "1";
                 item.Actor = NativeTarget(f[1]) as Sim; item.IdValue = ulong.Parse(f[2], Inv); item.Running = f[4] == "running";
                 item.Caption = Encoding.UTF8.GetString(Convert.FromBase64String(f[5])); item.Target = f[6]; item.Group = ulong.Parse(f[7], Inv);
                 item.Hidden = f[8] == "1"; item.Progress = Coordinate(f[9]); item.Nested = f[10] == "1"; item.Cancellable = f[11] == "1";
@@ -89,17 +90,17 @@ namespace Sims3Coop
             output.Append("Q\t").Append(NativeObjectId(sim)).Append('\t').Append(ui.Id.ToString(Inv)).Append('\t')
                 .Append(B64(interaction.InteractionDefinition.GetType().FullName)).Append('\t').Append(interaction == sim.CurrentInteraction ? "running" : "queued")
                 .Append('\t').Append(B64(caption)).Append('\t').Append(targetId).Append('\t').Append(ui.GroupId.ToString(Inv))
-                .Append('\t').Append(ui.Hidden ? "1" : "0").Append('\t').Append(F(progress)).Append("\t0\t").Append(ui.Cancelled ? "0" : "1").Append('\n');
+                .Append('\t').Append(ui.Hidden ? "1" : "0").Append('\t').Append(F(progress)).Append("\t0\t").Append(ui.Cancelled ? "0" : "1").Append('\t').Append(ui.Autonomous ? "1" : "0").Append('\n');
         }
         private sealed class HudItem : IInteractionInstance
         {
             public Sim Actor; public ulong IdValue, Group; public string Caption, Target;
-            public bool Running, Nested, Cancellable; public float Progress;
+            public bool Running, Nested, Cancellable, IsAutonomous; public float Progress;
             public ulong Id { get { return IdValue; } }
             public ulong GroupId { get { return Group == 0 ? Id : Group; } }
             public ITone CurrentITone { get { return null; } set { } }
             public bool Cancelled { get { return false; } }
-            public bool Autonomous { get { return false; } }
+            public bool Autonomous { get { return IsAutonomous; } }
             private bool mHidden, mCaption;
             public bool Hidden { get { return mHidden; } set { mHidden = value; } }
             public bool UpdateCaption { get { return mCaption; } set { mCaption = value; } }

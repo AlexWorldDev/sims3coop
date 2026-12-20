@@ -42,11 +42,15 @@ def parse_capture(text):
                 sim["forward"] = list(map(float, parts[13:16]))
             world["sims"].append(sim)
             sims[sim["id"]] = sim
-        elif parts[0] == "Q" and len(parts) in (5, 12):
+        elif parts[0] == "Q" and len(parts) in (5, 12, 13):
             if parts[1] not in sims:
                 raise ProtocolError("native queue references absent sim")
             sims[parts[1]]["queue"].append({"id": parts[2], "definition": un64(parts[3]), "stage": parts[4]})
-            if len(parts) == 12:
+            if len(parts) == 13:
+                if parts[12] not in ("0", "1"):
+                    raise ProtocolError("invalid autonomous flag")
+                sims[parts[1]]["queue"][-1]["autonomous"] = parts[12] == "1"
+            if len(parts) >= 12:
                 sims[parts[1]]["queue"][-1].update(caption=un64(parts[5]), target=parts[6], group=parts[7], hidden=parts[8] == "1", progress=float(parts[9]), nested=parts[10] == "1", cancellable=parts[11] == "1")
         elif parts[0] == "O" and len(parts) in (9, 12, 13, 14):
             obj = {"id": parts[1], "resource": un64(parts[2]), "lot": parts[3],

@@ -173,6 +173,8 @@ def encode_frame(world, *, changed_objects=None):
         rows.append(["S", sim["id"], sim["household"], sim["lot"], *sim["position"], *[sim.get("motives", {}).get(m, 0) for m in MOTIVES], *sim.get("forward", [0, 0, 1])])
         for item in sim.get("queue", []):
             rows.append(["Q", sim["id"], item["id"], b64(item["definition"]), item["stage"], b64(item.get("caption", item["definition"])), item.get("target", "0"), item.get("group", item["id"]), int(item.get("hidden", False)), item.get("progress", -1), int(item.get("nested", False)), int(item.get("cancellable", True))])
+            if item.get("autonomous"):
+                rows[-1].append(1)
     for obj in world["objects"]:
         if changed_objects is not None and obj["id"] not in changed_objects:
             continue

@@ -11,7 +11,7 @@ public abstract class FixtureUIBase : Sims3.UI.Hud.IInteractionInstance
     public ulong GroupId { get { return Id; } }
     public Sims3.UI.Hud.ITone CurrentITone { get; set; }
     public bool Cancelled { get { return false; } }
-    public bool Autonomous { get { return false; } }
+    public bool Autonomous { get { return (Self.mFlags & Sims3.Gameplay.Interactions.InteractionFlags.Autonomous) != 0; } }
     public bool Hidden { get; set; }
     public bool UpdateCaption { get; set; }
     public List<Sims3.UI.Hud.IStage> IStages { get { return new List<Sims3.UI.Hud.IStage>(); } }
@@ -395,6 +395,7 @@ namespace Sims3.UI
     }
 }
 
+internal sealed class FixtureVehicle : Sims3.Gameplay.Abstracts.GameObject {}
 internal static class SyntheticGame
 {
     private static void Main(string[] args)
@@ -456,6 +457,8 @@ internal static class SyntheticGame
             LotCurrent=second ? own.LotHome : remote.LotHome, Position=new Sims3.SimIFace.Vector3(2501,0,500), IsOn=true };
         Sims3.Gameplay.Queries.All.Add(lamp);
         Sims3Coop.Coop.PreparePresentation(null,EventArgs.Empty);
+        FixtureVehicle vehicle=null;
+        Sims3.Gameplay.Actors.Sim neighbor=null;
         var input=new Queue<string>();
         var reader=new Thread(() => { string line; while ((line=Console.ReadLine()) != null) lock(input) input.Enqueue(line); });
         reader.IsBackground=true; reader.Start();
@@ -491,6 +494,34 @@ internal static class SyntheticGame
                     entry.SelectedObjects=new List<object>{two}; one.InteractionQueue.Add(entry);
                 }
                 if(command=="queue-running" && two.InteractionQueue.InteractionList.Count>0) two.CurrentInteraction=two.InteractionQueue.InteractionList[0];
+                if(command=="neighborhood")
+                {
+                    var household=new Sims3.Gameplay.CAS.Household { HouseholdId=303, Name="Neighbor" };
+                    Sims3.Gameplay.CAS.Household.sHouseholdList.Add(household);
+                    neighbor=MakeSim(3001,household,555);
+                    household.LotHome=neighbor.LotCurrent;
+                    vehicle=new FixtureVehicle { ObjectId=new Sims3.SimIFace.ObjectGuid(second ? 9102UL : 9101UL),
+                        LotCurrent=neighbor.LotCurrent, Position=new Sims3.SimIFace.Vector3(50,0,50), Resource=lamp.Resource };
+                    Sims3.Gameplay.Queries.All.Add(vehicle);
+                }
+                if(command=="auto-drive")
+                {
+                    foreach(var actor in new [] { neighbor, two })
+                    {
+                        var entry=new Sims3.Gameplay.Interactions.InteractionInstance { InstanceActor=actor, Target=vehicle,
+                            Id=actor.SimDescription.SimDescriptionId+100, InteractionDefinition=new Sims3.Gameplay.Interactions.InteractionDefinition(),
+                            mFlags=Sims3.Gameplay.Interactions.InteractionFlags.Autonomous };
+                        actor.InteractionQueue.Add(entry);
+                        actor.CurrentInteraction=entry;
+                    }
+                    neighbor.SetPosition(new Sims3.SimIFace.Vector3(64,0,51));
+                    vehicle.SetPosition(new Sims3.SimIFace.Vector3(64,0,50));
+                }
+                if(command=="hud-auto")
+                {
+                    var list=Sims3.UI.Responder.Instance.HudModel.GetInteractionList();
+                    Console.WriteLine("AUTO:"+(list.Count==1 && list[0].Autonomous));
+                }
                 if(command=="hud-cancel")
                 {
                     var hud=Sims3.UI.Responder.Instance.HudModel; var queue=hud.GetInteractionList();
